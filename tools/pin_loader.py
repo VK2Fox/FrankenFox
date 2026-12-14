@@ -11,17 +11,25 @@ def replace(old,new):
 replace("function startView() {", """let vkRelease = null;
 let vkAccepted = null;
 let vkCatalog = null;
+async function vkFetch(url) {
+ const controller=new AbortController();
+ const timer=setTimeout(()=>controller.abort(),60000);
+ try {
+  const response=await fetch(url,{cache:"no-store",signal:controller.signal});
+  if(!response.ok)throw Error("Request failed ("+response.status+"): "+url);
+  return await response.arrayBuffer();
+ } catch(e) { if(e.name==="AbortError")throw Error("Download timed out: "+url);throw e; }
+ finally {clearTimeout(timer);}
+}
 async function vkReleases() {
  if(vkCatalog)return vkCatalog;
- const r=await fetch(ROOT+"firmware/releases.json",{cache:"no-cache"});
- if(!r.ok)throw Error("Release catalogue unavailable: "+r.status);
- const data=await r.json();
+ const data=JSON.parse(new TextDecoder().decode(await vkFetch(new URL("../firmware/releases.json",location.href).href)));
  if(!Array.isArray(data.releases))throw Error("Invalid release catalogue");
  return vkCatalog=data.releases;
 }
 function startView() {
  const out=h("div",{class:"flasher"});
- out.append(panel("VK2FOX Frankenfirmware releases",notice("Back up firmware, calibration and codeplug before installation. Choose a release below; no firmware is installed automatically.","info"),h("p",{},"Loading releases…")));
+ out.append(panel("VK2FOX FrankenFox releases",notice("Back up firmware, calibration and codeplug before installation. Choose a release below; no firmware is installed automatically.","info"),h("p",{},"Loading releases…")));
  (async()=>{try{
  const releases=await vkReleases();if(!out.isConnected)return;
  const group="vk-firmware-release";
@@ -49,22 +57,24 @@ replace("function buildView() {", """function buildView() {
  const out=h("div",{class:"flasher"});
  const forward=S.forward;
  forward(null);
- out.append(panel("Selected Frankenfirmware",h("p",{},"Loading and verifying firmware…")));
+ const progress=h("p",{role:"status"},"Checking selected release…");
+ out.append(panel("Selected FrankenFox",progress));
  (async()=>{
   try{
    if(S.board?.id!=="dm32")throw Error("Only the DM32 board is supported");
    if(!vkRelease)throw Error("Return to the release list and select a firmware version.");
    const r=vkRelease;
-   if(!r.installable||!/^dm32-frankenfirmware-v[0-9A-Za-z.\\-]+\\.bin$/.test(r.file))throw Error("Release is not installable");
-   const response=await fetch(ROOT+"firmware/"+r.file);
-   if(!response.ok)throw Error("Firmware download failed: "+response.status);
-   const image=new Uint8Array(await response.arrayBuffer());
+   if(!r.installable||!/^(?:dm32-frankenfirmware-|FrankenFox-DM32-)v[0-9A-Za-z.\\-]+\\.bin$/.test(r.file))throw Error("Release is not installable");
+   progress.textContent="Downloading "+r.tag+"…";
+   const image=new Uint8Array(await vkFetch(new URL("../firmware/"+r.file,location.href).href));
+   progress.textContent="Verifying firmware size and SHA-256…";
    if(image.length!==r.bytes||image.length>901120||await sha256(image)!==r.sha256)throw Error("Firmware size or SHA-256 mismatch");
+   progress.textContent="Checking DM32 manifest and compatibility…";
    const manifest=await forDevBuild(S.board,image);
    manifest.version=r.tag;manifest.git=r.source_commit;
    const board=await verify(manifest,image,fb(),"dm32");
    if(!out.isConnected)return;
-   S.firmware={manifest,image,source:"VK2FOX Frankenfirmware "+r.tag,origin:"own",board};
+   S.firmware={manifest,image,source:"VK2FOX FrankenFox "+r.tag,origin:"own",board};
    out.replaceChildren(panel("Selected firmware",notice("Verified "+r.tag+" — "+r.bytes.toLocaleString()+" bytes.","ok"),h("p",{},r.stability+": "+r.description),h("p",{},"Continue to the original device checks and backup procedure.")));
    const agree=h("input",{type:"checkbox",checked:false});
    const proceed=button("Continue",()=>{if(!agree.checked)return;vkAccepted=r.tag+":"+r.sha256;next()},{primary:true,disabled:true});
