@@ -82,6 +82,29 @@ patch('start();','''start().catch(e=>{
 });''')
 # Native table controls use an independent editable contact limit.
 s=s.replace("LIMITS.contacts","20000")
+# Save the engineering editor separately. The public editor must not import protected modules.
+engineering=s
+engineering=engineering.replace('const root = document.getElementById("editor");','const root = document.getElementById("editor");')
+(p.parent/"engineering.js").write_text(engineering,encoding="utf-8")
+# Public view preserves local draft compatibility and legacy radio-write safety but hides advanced tools.
+lines=s.splitlines()
+lines=[line for line in lines if not line.startswith('import { openPiStar,')]
+s="\n".join(lines)+"\n"
+s=s.replace(', button("Auto import Pi-Star TGs", () => openLibrary(api()), { primary: true }), button("Add TGs to radio codeplug", () => openPiStar(api()))','')
+s=s.replace('button("Pi-Star Library", () => openLibrary(api()), { primary: true }), button("Separate TG bank", () => openExpanded(api())), button("Move expanded TGs out of codeplug", () => recoverLegacyWorkspace(api())), button("Save expanded project", () => saveExpandedProject()),','')
+s=s.replace(' button("Merge channels / zones", () => mergeInput.click()), mergeInput,','')
+# Remove the engineering merge implementation and its input, not merely its button.
+start=s.index("async function mergeChannelZones(file) {")
+end=s.index("function renderToolbar(errors)",start)
+s=s[:start]+s[end:]
+s="\n".join(line for line in s.splitlines() if "const mergeInput =" not in line)+"\n"
+start=s.index("async function ffWriteBank(rows)")
+end=s.index("function api() {",start)
+s=s[:start]+s[end:]
+s=s.replace('get model() { return S.model; }, ffWriteBank,','get model() { return S.model; },')
+# Keep protection against truncating a saved expanded project, and direct its owner to engineering.
+s=s.replace("Use Save expanded project.","Open Engineering to save the expanded project.")
+s=s.replace("Use Save expanded project; legacy export cannot preserve expanded records.","Open Engineering; legacy export cannot preserve expanded records.")
 p.write_text(s,encoding="utf-8")
 model=p.parent.parent/"codeplug/model.js"
 m=model.read_text()
