@@ -93,17 +93,15 @@ static const ui_scr_def_t ff_tg_screen={
 '''
 patch("core/ui/ui_menus.c","static const ui_scr_def_t picker_screen = {",menu+"\nstatic const ui_scr_def_t picker_screen = {")
 patch("core/ui/ui_menus.c","[SCR_PICKER] = &picker_screen,","[SCR_FF_TG] = &ff_tg_screen, [SCR_PICKER] = &picker_screen,")
-# Add a separate browse row after the existing DMR picker options.
-patch("core/ui/ui_menus.c","n_picks + 1u + PICK_CONTACTS","n_picks + 2u + PICK_CONTACTS")
-patch("core/ui/ui_menus.c","static void picker_item(uint16_t i, ui_item_t *it)\n{","static void picker_item(uint16_t i, ui_item_t *it)\n{\n if(i==n_picks+1u+PICK_CONTACTS){str_copy(it->label,sizeof it->label,\"Talkgroup bank\");return;}")
-patch("core/ui/ui_menus.c","static void picker_select(uint16_t i, bool hold)\n{","static void picker_select(uint16_t i, bool hold)\n{\n if(i==n_picks+1u+PICK_CONTACTS){ui_push(SCR_FF_TG,0);return;}")
+# Preserve the native picker ordering and focus contracts. The expanded bank is
+# available through a separate mode-aware shortcut, not an appended picker row.
 # P25/NXDN retain the original numeric quick editor; long # opens the independent bank.
 p=root/"core/ui/ui_app.c";s=p.read_text()
 a="if (ev->action == ACT_CONTEXT && ev->gesture == GESTURE_LONG) {"
 if s.count(a)!=1:raise RuntimeError("v1.3 context marker")
 s=s.replace(a,a+'''
 #if CONFIG_P25 || CONFIG_NXDN
-        if (view->ch.mode == RADIO_MODE_P25 || view->ch.mode == RADIO_MODE_NXDN) {
+        if (view->ch.mode == RADIO_MODE_P25 || view->ch.mode == RADIO_MODE_NXDN || (view->ch.mode == RADIO_MODE_DMR && stack[sp].scr == SCR_PICKER)) {
             if (stack[sp].scr != SCR_FF_TG) ui_push(SCR_FF_TG,0);
             return;
         }
