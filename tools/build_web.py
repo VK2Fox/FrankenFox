@@ -21,6 +21,7 @@ def build(out):
         importer=editor.parent/"pistar-vk2fox.js"
         extra_sources=[editor.parent.parent/"codeplug/model.js",editor.parent/"kpg.js",editor.parent/"columns.js"]
         extra_sources.extend([src/"site/static/js/codeplug/stock_baofeng.js",src/"site/static/js/flasher/c7000ui.js"])
+        extra_sources.append(editor.parent/"files.js")
         original_extra={p:p.read_bytes() for p in extra_sources if p.exists()}
         original_editor=editor.read_bytes()
         original_flasher=flasher.read_bytes()
@@ -43,6 +44,23 @@ def build(out):
                 ("if (s.channelCount > CH_PER_BLOCK) note(\"too_many_channels\", s.channelCount - CH_PER_BLOCK);","if (s.channelCount > s.channels.length) note(\"too_many_channels\", s.channelCount - s.channels.length);"),
             ])
             patch_exact(src/"site/static/js/flasher/c7000ui.js",[("if (!conv || left()) return;\n\tif (!conv.counts.channels) {","if (!conv || left()) return;\n\tif (conv.notes.some(n => n.code === \"too_many_channels\")) {\n\t\tbox.append(notice(\"Incomplete stock channel conversion: no codeplug was automatically written. Open the original backup in Web CPS to review recoverable channels and zones before writing manually.\", \"warn\"));\n\t\treturn;\n\t}\n\tif (!conv.counts.channels) {")])
+            # A full DM32 backup can contain both the original stock pages and a newer open-firmware image.
+            # Preserve the EEPROM/flash mapping but omit calibration, settings journal and native bank region.
+            patch_exact(editor.parent/"files.js",[
+                ('const data = parts.get("c7000-data") || parts.get("c7000-data-start");', '''const data = parts.get("c7000-data") || parts.get("c7000-data-start");
+		if (!spi && meta?.radio?.board === "dm32" && data?.data.length === 0x1000000) {
+			const raw = data.data;
+			const native = new Uint8Array(0x800000).fill(0xFF);
+			native.set(raw.subarray(0x700000, 0x710000), 0);
+			native.set(raw.subarray(0x720000, 0xF00000), 0x20000);
+			const evidence = classify(native);
+			if (evidence.layout === "openfw" && evidence.good > 0) {
+				const useNative = meta?.firmware_now?.kind === "rfoundry" ||
+					confirm("This backup contains a valid open-firmware codeplug. Open it instead of the original stock Baofeng records? Choose Cancel to use stock conversion.");
+				if (useNative) return { kind: "image", image: imageFrom(native), board: "dm32" };
+			}
+		}'''),
+            ])
             run(sys.executable,str(ROOT/"tools/pin_loader.py"),str(src/"site"))
             run(sys.executable,str(ROOT/"tools/install_pistar_import.py"),str(src/"site"))
             run(sys.executable,str(ROOT/"tools/redirect_reporting.py"),str(src/"site"))
