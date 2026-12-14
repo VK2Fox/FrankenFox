@@ -115,18 +115,19 @@ s=s.replace(a,a+'''
 p=root/"core/ui/ui_svc_stub.c"
 s=p.read_text()
 s+=r'''
-/* FF12 synthetic host data, never linked into the radio firmware. */
+/* FF12 synthetic fallback. Strong physical codeplug symbols override these on the MCU. */
+ #include <string.h>
 static const struct {unsigned mode;uint32_t id;const char *name;} ff12_mock[]={
  {1,91,"Worldwide"},{1,505,"Australia"},{2,65000,"NXDN sample"},{3,10100,"P25 sample"}
 };
-unsigned codeplug_ff12_page(unsigned mode,uint16_t start,uint16_t *slots,unsigned cap)
+WEAK unsigned codeplug_ff12_page(unsigned mode,uint16_t start,uint16_t *slots,unsigned cap)
 {
  unsigned n=0;
  for(unsigned i=0;i<sizeof ff12_mock/sizeof ff12_mock[0]&&n<cap;i++)
   if(i+1>=start&&ff12_mock[i].mode==mode)slots[n++]=(uint16_t)(i+1);
  return n;
 }
-bool codeplug_ff12_get(unsigned bank,uint16_t slot,uint8_t raw[32])
+WEAK bool codeplug_ff12_get(unsigned bank,uint16_t slot,uint8_t raw[32])
 {
  if(bank!=1||!slot||slot>sizeof ff12_mock/sizeof ff12_mock[0])return false;
  unsigned i=slot-1;
