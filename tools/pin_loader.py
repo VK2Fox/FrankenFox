@@ -96,4 +96,27 @@ replace("S.data = await loadData();", """S.data = await loadData();
   if(S.data.radios.length!==1)throw Error("DM32 board registry unavailable");""")
 replace('if (/(?:^#|&)update(?:&|$)/.test(location.hash)) {','if (false) {')
 replace("showBetaNotice();","/* Upstream release promotion omitted for VK2FOX builds. */")
+# The stock radio does not expose RadioFoundry DebugLink. Keep upstream
+# stock/open-firmware detection and bootloader checks, but make the distinction explicit.
+replace("await bundledFor(null);", "/* VK2FOX uses its verified release catalogue, not upstream bundled builds. */")
+replace("const link = await connectSerial();\n\t\t\tconst p = await probe(link);\n\t\t\tif (!p) throw await noAnswer(link);\n\t\t\tconst r = S.data.radios.find", """const link = await connectSerial(true, status);
+			const p = await probe(link);
+			if (!p) throw await noAnswer(link);
+			const r = S.data.radios.find""")
+replace("async function connectSerial() {", "async function connectSerial(manual = false, status = null) {")
+replace("stream = granted.length ? await SerialStream.open(granted[0]) : await SerialStream.request();", """if (manual) {
+			if(status)status.replaceChildren(h("p",{},"Select the programming cable. This tests custom firmware DebugLink only."));
+			const port = await serialApi().requestPort({filters: []});
+			if(status)status.replaceChildren(h("p",{},"Cable selected. Opening serial port and checking for compatible custom firmware…"));
+			stream = await SerialStream.open(port);
+		} else {
+			stream = granted.length ? await SerialStream.open(granted[0]) : await SerialStream.request();
+		}""")
+replace("const detect = button(t(\"flash.radio.detect\"), async () => {", "const detect = button(\"Detect compatible custom firmware (manual COM port)\", async () => {")
+replace("return panel(t(\"flash.radio.title\"), list,", """return panel(t("flash.radio.title"),
+		notice("Original Baofeng firmware or another firmware without DebugLink: select the DM32 model below manually. Do not use Detect custom firmware for factory or bootloader mode. The next steps ask which firmware is installed and retain the original hardware, backup and bootloader checks.","info"), list,""")
+replace("out.replaceChildren(panel(t(\"flash.now.title\"), opts, detail, status));", """out.replaceChildren(panel(t("flash.now.title"),
+			notice("Choose Original firmware for factory Baofeng, RadioFoundry for a compatible DebugLink installation, or Another open firmware / Unknown for migration. Compatibility must be established before writing; unknown firmware is not automatically supported.","info"),
+			opts, detail, status));""")
+
 p.write_text(s,encoding="utf-8")
