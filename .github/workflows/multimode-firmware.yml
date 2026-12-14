@@ -1,4 +1,4 @@
-name: DM32 full multimode release
+name: FrankenFox v1.1 engineering firmware
 on:
   push:
     paths:
@@ -47,33 +47,30 @@ jobs:
           python3 tools/build_multimode_sim.py build/multimode-source build/release-ui build/multimode-engineering/full/resolved-features.json "$GITHUB_SHA"
           (cd build/release-ui && sha256sum radio-ui.mjs radio-ui.wasm LICENSE.txt DONOR-GPL-3.0.txt release.json > SHA256SUMS.txt)
           mkdir -p build/release
-          tar -C build/release-ui -czf build/release/dm32-vk-ui-v12.tar.gz radio-ui.mjs radio-ui.wasm LICENSE.txt DONOR-GPL-3.0.txt release.json SHA256SUMS.txt
-      - name: Package full release
+          tar -C build/release-ui -czf build/release/dm32-vk-ui-v1.1-engineering.tar.gz radio-ui.mjs radio-ui.wasm LICENSE.txt DONOR-GPL-3.0.txt release.json SHA256SUMS.txt
+      - name: Package v1.1 engineering firmware
         if: ${{ (inputs.profile || 'full') == 'full' }}
         run: |
-          python3 tools/package_multimode_release.py build/multimode-engineering/full build/release "$GITHUB_SHA"
-          (cd build/release && sha256sum *.bin manifest.json *.tar.gz > SHA256SUMS.txt)
-      - name: Publish tested alpha
-        if: ${{ github.ref == 'refs/heads/main' && (inputs.profile || 'full') == 'full' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # A version is immutable: do not replace a previously published firmware.
-          # Repeated CI runs may validate source but cannot republish the same tag.
-          if gh release view v0.0.12-alpha --json tagName,isDraft,assets >/tmp/vk-release.json 2>/dev/null; then
-            python3 -c 'import json; r=json.load(open("/tmp/vk-release.json")); names={a["name"] for a in r["assets"]}; assert not r["isDraft"]; assert {"FrankenFox-DM32-v0.0.12-alpha.bin","manifest.json","dm32-vk-ui-v12.tar.gz","prepared-source.tar.gz","SHA256SUMS.txt","DONOR-GPL-3.0.txt","RADIOFOUNDRY-LICENSE.txt","resolved-features.json"} <= names, "Existing release incomplete; review manually"'
-            existing="$(mktemp -d)"
-            gh release download v0.0.12-alpha --dir "$existing"
-            (cd "$existing" && sha256sum -c SHA256SUMS.txt)
-            echo "v0.0.12-alpha already published and verified; leaving the existing version unchanged."
-            exit 0
-          fi
-          gh release create v0.0.12-alpha build/release/* --target "$GITHUB_SHA" --prerelease --title "v0.0.12-alpha Futuristic Multimode" --notes "Experimental FM, DMR, P25, NXDN, YSF, M17 and D-STAR donor-based build with VK2FOX branding and matching native UI simulator. Host-tested only; RF and hardware unverified. 1024 legacy contacts/channels; expanded FFCT storage not yet ported; VK2FOX modern visual style is the default instead of Pink; centered portrait layout, cyan accents and native mode controls. Stored visual style values 0 and 1 are reassigned; other settings retained. Back up firmware, calibration and codeplug; do not install over expanded projects without a verified recovery plan. HTTP, SFR, satellite, monitor scan and CW omitted in this profile. Matching donor CPS still required for new modes. GPL-3.0 donor and MIT RadioFoundry notices and corresponding prepared source included."
+          mkdir -p build/v1.1
+          python3 - <<'PY'
+          import hashlib,json,pathlib,os,shutil
+          src=pathlib.Path("build/multimode-engineering/full")
+          out=pathlib.Path("build/v1.1")
+          name="FrankenFox-DM32-v1.1-engineering.bin"
+          data=(src/"dm32-multimode-engineering.bin").read_bytes()
+          assert 0<len(data)<=901120
+          (out/name).write_bytes(data)
+          (out/"manifest.json").write_text(json.dumps({"version":"v1.1","board":"dm32","source_commit":os.environ["GITHUB_SHA"],"sha256":hashlib.sha256(data).hexdigest(),"bytes":len(data),"channels":1024,"legacy_contacts":1024,"expanded_contacts_integrated":False,"manual_dmr_entry":True,"hardware_tested":False,"installable":False,"release_eligible":False},indent=2))
+          for n in ("prepared-source.tar.gz","DONOR-GPL-3.0.txt","RADIOFOUNDRY-LICENSE.txt","resolved-features.json"):shutil.copy2(src/n,out/n)
+          PY
+          cp build/release-ui/radio-ui.mjs build/release-ui/radio-ui.wasm build/v1.1/
+          cp build/release-ui/LICENSE.txt build/v1.1/SIMULATOR-LICENSE.txt
+          (cd build/v1.1 && sha256sum *.bin *.wasm *.mjs manifest.json > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: multimode-engineering-not-for-flashing
+          name: FrankenFox-v1.1-engineering-not-for-flashing
           if-no-files-found: warn
           path: |
             build/multimode-engineering/
-            build/release/
+            build/v1.1/
