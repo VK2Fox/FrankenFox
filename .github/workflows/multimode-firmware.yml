@@ -1,7 +1,9 @@
-name: FrankenFox v1.1 engineering firmware
+name: FrankenFox v1.2 engineering firmware
 on:
   push:
     paths:
+      - 'firmware/storage/banks_v12.h'
+      - 'tests/test_banks_v12.c'
       - 'tools/build_multimode_firmware.py'
       - 'tools/prepare_multimode_brand.py'
       - 'tools/build_multimode_sim.py'
@@ -27,6 +29,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: git submodule update --init upstream/dm32-nxdn-p25
+      - name: Verify independent bank prototype
+        run: cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined tests/test_banks_v12.c -o /tmp/banks-v12 && /tmp/banks-v12
       - name: Prepare and compile pinned multimode source
         env:
           PROFILE: ${{ inputs.profile || 'full' }}
@@ -47,30 +51,31 @@ jobs:
           python3 tools/build_multimode_sim.py build/multimode-source build/release-ui build/multimode-engineering/full/resolved-features.json "$GITHUB_SHA"
           (cd build/release-ui && sha256sum radio-ui.mjs radio-ui.wasm LICENSE.txt DONOR-GPL-3.0.txt release.json > SHA256SUMS.txt)
           mkdir -p build/release
-          tar -C build/release-ui -czf build/release/dm32-vk-ui-v1.1-engineering.tar.gz radio-ui.mjs radio-ui.wasm LICENSE.txt DONOR-GPL-3.0.txt release.json SHA256SUMS.txt
-      - name: Package v1.1 engineering firmware
+          tar -C build/release-ui -czf build/release/dm32-vk-ui-v1.2-engineering.tar.gz radio-ui.mjs radio-ui.wasm LICENSE.txt DONOR-GPL-3.0.txt release.json SHA256SUMS.txt
+      - name: Package v1.2 engineering firmware
         if: ${{ (inputs.profile || 'full') == 'full' }}
         run: |
-          mkdir -p build/v1.1
+          mkdir -p build/v1.2
           python3 - <<'PY'
           import hashlib,json,pathlib,os,shutil
           src=pathlib.Path("build/multimode-engineering/full")
-          out=pathlib.Path("build/v1.1")
-          name="FrankenFox-DM32-v1.1-engineering.bin"
+          out=pathlib.Path("build/v1.2")
+          name="FrankenFox-DM32-v1.2-engineering.bin"
           data=(src/"dm32-multimode-engineering.bin").read_bytes()
           assert 0<len(data)<=901120
           (out/name).write_bytes(data)
-          (out/"manifest.json").write_text(json.dumps({"version":"v1.1","board":"dm32","source_commit":os.environ["GITHUB_SHA"],"sha256":hashlib.sha256(data).hexdigest(),"bytes":len(data),"channels":1024,"legacy_contacts":1024,"expanded_contacts_integrated":False,"manual_dmr_entry":True,"hardware_tested":False,"installable":False,"release_eligible":False},indent=2))
+          (out/"manifest.json").write_text(json.dumps({"version":"v1.2","board":"dm32","source_commit":os.environ["GITHUB_SHA"],"sha256":hashlib.sha256(data).hexdigest(),"bytes":len(data),"channels":1024,"legacy_contacts":1024,"expanded_contacts_integrated":False,"prototype_contact_capacity":10000,"prototype_talkgroup_capacity":10000,"prototype_only":True,"manual_dmr_entry":True,"hardware_tested":False,"installable":False,"release_eligible":False},indent=2))
           for n in ("prepared-source.tar.gz","DONOR-GPL-3.0.txt","RADIOFOUNDRY-LICENSE.txt","resolved-features.json"):shutil.copy2(src/n,out/n)
           PY
-          cp build/release-ui/radio-ui.mjs build/release-ui/radio-ui.wasm build/v1.1/
-          cp build/release-ui/LICENSE.txt build/v1.1/SIMULATOR-LICENSE.txt
-          (cd build/v1.1 && sha256sum *.bin *.wasm *.mjs manifest.json > SHA256SUMS.txt)
+          cp firmware/storage/banks_v12.h tests/test_banks_v12.c build/v1.2/
+          cp build/release-ui/radio-ui.mjs build/release-ui/radio-ui.wasm build/v1.2/
+          cp build/release-ui/LICENSE.txt build/v1.2/SIMULATOR-LICENSE.txt
+          (cd build/v1.2 && sha256sum *.bin *.wasm *.mjs manifest.json > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: FrankenFox-v1.1-engineering-not-for-flashing
+          name: FrankenFox-v1.2-engineering-not-for-flashing
           if-no-files-found: warn
           path: |
             build/multimode-engineering/
-            build/v1.1/
+            build/v1.2/
