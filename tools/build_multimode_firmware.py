@@ -31,6 +31,7 @@ def prepare(tree):
  p.write_text(u)
 
  run(sys.executable,ROOT/"tools/prepare_v12_banks.py",tree)
+ run(sys.executable,ROOT/"tools/prepare_v13_menu.py",tree)
  return tree
 PROFILES={
  "full": {"P25","NXDN","YSF","M17","DSTAR"},
