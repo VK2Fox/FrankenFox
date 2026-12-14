@@ -86,7 +86,7 @@ def build(out):
         import re
         public_page=engine/"codeplug/index.html"
         page=public_page.read_text()
-        private_page,n=re.subn(r'(/editor/)app\\.js(?=[?"\\\'])',r'\\1engineering.js',page)
+        private_page,n=re.subn(r"(/editor/)app\.js",r"\1engineering.js",page)
         if n!=1:raise RuntimeError("CPS script tag marker mismatch")
         private_page=private_page.replace("VK2FOX Web CPS","VK2FOX Engineering CPS")
         (engine/"codeplug/engineering.html").write_text(private_page)
