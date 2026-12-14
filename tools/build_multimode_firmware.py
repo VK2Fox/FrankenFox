@@ -30,6 +30,7 @@ def prepare(tree):
  u=u.replace(old,'"Manual talkgroup / ID"',1)
  p.write_text(u)
 
+ run(sys.executable,ROOT/"tools/prepare_v12_banks.py",tree)
  return tree
 PROFILES={
  "full": {"P25","NXDN","YSF","M17","DSTAR"},
@@ -49,7 +50,7 @@ def main():
  # P25 trunk follows P25; these optional services are omitted to fit the board RAM.
  flags+=["CONFIG_P25_TRUNK="+("y" if "P25" in modes else "n"),"CONFIG_NET_HTTP=n","CONFIG_SFR=n","CONFIG_SATELLITE_TLE=n","CONFIG_MONITOR_SCAN=n","CONFIG_CW=n","CONFIG_AIR_RAW=n","CONFIG_MDC1200=y"]
  out=ROOT/"build/multimode-engineering"/args.profile;out.mkdir(parents=True,exist_ok=True)
- (out/"build-profile.json").write_text(json.dumps({"profile":args.profile,"requested_modes":["FM","DMR",*sorted(modes)],"flags":flags,"donor_commit":PIN,"radiofoundry_commit":BASE,"hardware_tested":False,"expanded_contacts_integrated":False,"installable":False},indent=2)+"\n")
+ (out/"build-profile.json").write_text(json.dumps({"profile":args.profile,"requested_modes":["FM","DMR",*sorted(modes)],"flags":flags,"donor_commit":PIN,"radiofoundry_commit":BASE,"hardware_tested":False,"expanded_contacts_integrated":True,"expanded_bank_transport":"DF4/1","expanded_menu_integrated":False,"installable":False},indent=2)+"\n")
  if args.prepare_only:return
  run(tree/"tools/docker/csky-toolchain/run.sh","make","-j2","BOARD=dm32",*flags,"all","stack-check",cwd=tree)
  run(tree/"tools/docker/csky-toolchain/run.sh","make","BOARD=dm32",*flags,"size",cwd=tree)
