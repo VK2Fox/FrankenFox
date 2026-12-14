@@ -1,4 +1,4 @@
-name: FrankenFox v1.2.1 engineering firmware
+name: FrankenFox v1.3 engineering firmware
 on:
   push:
     paths:
@@ -20,7 +20,7 @@ on:
         options: [full, dmr-fm, digital-voice, commercial, fusion]
         default: full
 permissions:
-  contents: write
+  contents: read
 concurrency:
   group: dm32-multimode-release-${{ github.ref }}
   cancel-in-progress: false
@@ -53,43 +53,31 @@ jobs:
           python3 tools/build_multimode_sim.py build/multimode-source build/release-ui build/multimode-engineering/full/resolved-features.json "$GITHUB_SHA"
           (cd build/release-ui && sha256sum radio-ui.mjs radio-ui.wasm LICENSE.txt DONOR-GPL-3.0.txt release.json > SHA256SUMS.txt)
           mkdir -p build/release
-          tar -C build/release-ui -czf build/release/dm32-vk-ui-v1.2.1.tar.gz radio-ui.mjs radio-ui.wasm LICENSE.txt DONOR-GPL-3.0.txt release.json SHA256SUMS.txt
-      - name: Package v1.2.1 engineering firmware
+          tar -C build/release-ui -czf build/release/dm32-vk-ui-v1.3.tar.gz radio-ui.mjs radio-ui.wasm LICENSE.txt DONOR-GPL-3.0.txt release.json SHA256SUMS.txt
+      - name: Package v1.3 engineering firmware
         if: ${{ (inputs.profile || 'full') == 'full' }}
         run: |
-          mkdir -p build/v1.2.1
+          mkdir -p build/v1.3
           python3 - <<'PY'
           import hashlib,json,pathlib,os,shutil
           src=pathlib.Path("build/multimode-engineering/full")
-          out=pathlib.Path("build/v1.2.1")
-          name="FrankenFox-DM32-v1.2.1.bin"
+          out=pathlib.Path("build/v1.3")
+          name="FrankenFox-DM32-v1.3.bin"
           data=(src/"dm32-multimode-engineering.bin").read_bytes()
           assert 0<len(data)<=901120
           (out/name).write_bytes(data)
-          (out/"manifest.json").write_text(json.dumps({"version":"v1.2.1","board":"dm32","application_base":"0x0300C000","codec_slot":"0x030E8000","codec_included":False,"source_commit":os.environ["GITHUB_SHA"],"sha256":hashlib.sha256(data).hexdigest(),"bytes":len(data),"channels":1024,"legacy_contacts":1024,"expanded_contacts_integrated":True,"contact_bank_capacity":10000,"talkgroup_bank_capacity":10000,"expanded_bank_transport":"DF4/1","expanded_menu_integrated":False,"manual_dmr_entry":True,"hardware_tested":False,"installable":True,"release_eligible":True,"bench_test_only":True},indent=2))
+          (out/"manifest.json").write_text(json.dumps({"version":"v1.3","board":"dm32","application_base":"0x0300C000","codec_slot":"0x030E8000","codec_included":False,"source_commit":os.environ["GITHUB_SHA"],"sha256":hashlib.sha256(data).hexdigest(),"bytes":len(data),"channels":1024,"legacy_contacts":1024,"expanded_contacts_integrated":True,"contact_bank_capacity":10000,"talkgroup_bank_capacity":10000,"expanded_bank_transport":"DF4/1","expanded_menu_integrated":False,"manual_dmr_entry":True,"hardware_tested":False,"installable":False,"release_eligible":False,"bench_test_only":True},indent=2))
           for n in ("prepared-source.tar.gz","DONOR-GPL-3.0.txt","RADIOFOUNDRY-LICENSE.txt","resolved-features.json"):shutil.copy2(src/n,out/n)
           PY
-          cp tools/ff12_serial.py firmware/storage/banks_v12.h tests/test_banks_v12.c build/v1.2.1/
-          cp build/release-ui/radio-ui.mjs build/release-ui/radio-ui.wasm build/v1.2.1/
-          cp build/release-ui/LICENSE.txt build/v1.2.1/SIMULATOR-LICENSE.txt
-          (cd build/v1.2.1 && sha256sum *.bin *.wasm *.mjs manifest.json > SHA256SUMS.txt)
-      - name: Publish experimental v1.2.1 prerelease
-        if: ${{ github.ref == 'refs/heads/main' && (inputs.profile || 'full') == 'full' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          cp build/release/dm32-vk-ui-v1.2.1.tar.gz build/v1.2.1/
-          (cd build/v1.2.1 && sha256sum *.bin *.wasm *.mjs *.tar.gz manifest.json > SHA256SUMS.txt)
-          if gh release view v1.2.1 >/dev/null 2>&1; then
-            echo "Existing immutable release; review assets before any replacement."
-            exit 1
-          fi
-          gh release create v1.2.1 build/v1.2.1/* --target "$GITHUB_SHA" --prerelease --title "FrankenFox v1.2.1 - experimental bench trial" --notes "Hardware unverified. DM32UV only. Back up firmware, calibration and codeplug and confirm recovery before flashing. Native independent 10,000 contact and 10,000 talkgroup slots with explicit blank-region initialization and experimental DF4/1 serial transfer. No automatic initialization. Radio menus and Web CPS expanded transfer are not integrated; channels remain 1024. Use the included ff12_serial.py for controlled talkgroup storage trials. Do not initialize foreign or occupied native storage. Legacy CPS writes remain limited. Matching native simulator and corresponding source included."
+          cp tools/ff12_serial.py firmware/storage/banks_v12.h tests/test_banks_v12.c build/v1.3/
+          cp build/release-ui/radio-ui.mjs build/release-ui/radio-ui.wasm build/v1.3/
+          cp build/release-ui/LICENSE.txt build/v1.3/SIMULATOR-LICENSE.txt
+          (cd build/v1.3 && sha256sum *.bin *.wasm *.mjs manifest.json > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: FrankenFox-v1.2.1-engineering-not-for-flashing
+          name: FrankenFox-v1.3-engineering-not-for-flashing
           if-no-files-found: warn
           path: |
             build/multimode-engineering/
-            build/v1.2.1/
+            build/v1.3/
