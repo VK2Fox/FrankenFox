@@ -28,4 +28,4 @@ for n in ("radio-ui.mjs","radio-ui.wasm"):
  if not 0<(out/n).stat().st_size<25*1024*1024:raise RuntimeError("Invalid browser asset")
 shutil.copy2(root/"LICENSE",out/"LICENSE.txt")
 shutil.copy2(here/"upstream/dm32-nxdn-p25/LICENSE",out/"DONOR-GPL-3.0.txt")
-(out/"release.json").write_text(json.dumps({"version":"v0.0.12-alpha","source_commit":sys.argv[4],"features":features}))
+(out/"release.json").write_text(json.dumps({"version":"v1.2.1","source_commit":sys.argv[4],"features":features}))
