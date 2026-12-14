@@ -20,6 +20,7 @@ def build(out):
         flasher=src/"site/static/js/flasher/app.js"
         importer=editor.parent/"pistar-vk2fox.js"
         extra_sources=[editor.parent.parent/"codeplug/model.js",editor.parent/"kpg.js",editor.parent/"columns.js"]
+        extra_sources.extend([src/"site/static/js/codeplug/stock_baofeng.js",src/"site/static/js/flasher/c7000ui.js"])
         original_extra={p:p.read_bytes() for p in extra_sources if p.exists()}
         original_editor=editor.read_bytes()
         original_flasher=flasher.read_bytes()
@@ -27,6 +28,21 @@ def build(out):
         original_reporting=reporting.read_bytes()
         if importer.exists(): raise RuntimeError("Unexpected existing Pi-Star overlay")
         try:
+            # Verified active continuation pages, retaining original zone references.
+            def patch_exact(path, pairs):
+                data=path.read_text(encoding="utf-8")
+                for old,new in pairs:
+                    if data.count(old)!=1: raise RuntimeError("Stock migration overlay anchor mismatch: "+old)
+                    data=data.replace(old,new,1)
+                path.write_text(data,encoding="utf-8")
+            patch_exact(src/"site/static/js/codeplug/stock_baofeng.js",[
+                ("// Channels past the first block's are in a layout not mapped yet (spec 5): only the first block's are read","// First block has a header; verified continuation pages contain 85 complete records."),
+                ("const CH_PER_BLOCK = Math.floor((BLOCK_DATA - 0x10) / CH);","const CH_PER_BLOCK = Math.floor((BLOCK_DATA - 0x10) / CH);\nconst CH_CONT = Math.floor(BLOCK_DATA / CH);\n// Use only active pages, never stale/untagged pages. Preserve original 1-based indexes.\n// First three continuation blocks are confirmed by a real DM32 backup; later blocks remain unverified.\nfunction channelRecord(m, i) {\n const extra = i - CH_PER_BLOCK;\n if (extra >= CH_CONT * 3) return null;\n const p = m.get(extra < 0 ? BLK.channels : BLK.channels + 1 + Math.floor(extra / CH_CONT));\n const a = extra < 0 ? 0x10 + i * CH : (extra % CH_CONT) * CH;\n return p ? p.subarray(a, a + CH) : null;\n}"),
+                ("const nCh = Math.min(out.channelCount, CH_PER_BLOCK);","const nCh = Math.min(out.channelCount, CH_PER_BLOCK + CH_CONT * 3);"),
+                ("const c = readChannel(ch.subarray(0x10 + i * CH, 0x10 + (i + 1) * CH));\n\t\tif (c) out.channels.push","const record = channelRecord(m, i);\n\t\tconst c = record && readChannel(record);\n\t\tif (c && c.nameOk && c.rxHz && c.txHz) out.channels.push"),
+                ("if (s.channelCount > CH_PER_BLOCK) note(\"too_many_channels\", s.channelCount - CH_PER_BLOCK);","if (s.channelCount > s.channels.length) note(\"too_many_channels\", s.channelCount - s.channels.length);"),
+            ])
+            patch_exact(src/"site/static/js/flasher/c7000ui.js",[("if (!conv || left()) return;\n\tif (!conv.counts.channels) {","if (!conv || left()) return;\n\tif (conv.notes.some(n => n.code === \"too_many_channels\")) {\n\t\tbox.append(notice(\"Incomplete stock channel conversion: no codeplug was automatically written. Open the original backup in Web CPS to review recoverable channels and zones before writing manually.\", \"warn\"));\n\t\treturn;\n\t}\n\tif (!conv.counts.channels) {")])
             run(sys.executable,str(ROOT/"tools/pin_loader.py"),str(src/"site"))
             run(sys.executable,str(ROOT/"tools/install_pistar_import.py"),str(src/"site"))
             run(sys.executable,str(ROOT/"tools/redirect_reporting.py"),str(src/"site"))
