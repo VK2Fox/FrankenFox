@@ -3,6 +3,9 @@ on:
   push:
     paths:
       - 'tools/prepare_v12_banks.py'
+      - 'tools/prepare_v13_menu.py'
+      - 'web-cps/ff12-transfer.js'
+      - 'tests/test_pistar_library.mjs'
       - 'tools/ff12_serial.py'
       - 'firmware/storage/banks_v12.h'
       - 'tests/test_banks_v12.c'
@@ -33,6 +36,8 @@ jobs:
       - run: git submodule update --init upstream/dm32-nxdn-p25
       - name: Verify independent bank prototype
         run: cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined tests/test_banks_v12.c -o /tmp/banks-v12 && /tmp/banks-v12
+      - name: Verify browser talkgroup library
+        run: node --experimental-default-type=module tests/test_pistar_library.mjs
       - name: Prepare and compile pinned multimode source
         env:
           PROFILE: ${{ inputs.profile || 'full' }}
@@ -66,7 +71,7 @@ jobs:
           data=(src/"dm32-multimode-engineering.bin").read_bytes()
           assert 0<len(data)<=901120
           (out/name).write_bytes(data)
-          (out/"manifest.json").write_text(json.dumps({"version":"v1.3","board":"dm32","application_base":"0x0300C000","codec_slot":"0x030E8000","codec_included":False,"source_commit":os.environ["GITHUB_SHA"],"sha256":hashlib.sha256(data).hexdigest(),"bytes":len(data),"channels":1024,"legacy_contacts":1024,"expanded_contacts_integrated":True,"contact_bank_capacity":10000,"talkgroup_bank_capacity":10000,"expanded_bank_transport":"DF4/1","expanded_menu_integrated":False,"manual_dmr_entry":True,"hardware_tested":False,"installable":False,"release_eligible":False,"bench_test_only":True},indent=2))
+          (out/"manifest.json").write_text(json.dumps({"version":"v1.3","board":"dm32","application_base":"0x0300C000","codec_slot":"0x030E8000","codec_included":False,"source_commit":os.environ["GITHUB_SHA"],"sha256":hashlib.sha256(data).hexdigest(),"bytes":len(data),"channels":1024,"legacy_contacts":1024,"expanded_contacts_integrated":True,"contact_bank_capacity":10000,"talkgroup_bank_capacity":10000,"expanded_bank_transport":"DF4/1","expanded_menu_integrated":True,"session_favourites":True,"session_recent":True,"persistent_favourites":False,"manual_dmr_entry":True,"hardware_tested":False,"installable":False,"release_eligible":False,"bench_test_only":True},indent=2))
           for n in ("prepared-source.tar.gz","DONOR-GPL-3.0.txt","RADIOFOUNDRY-LICENSE.txt","resolved-features.json"):shutil.copy2(src/n,out/n)
           PY
           cp tools/ff12_serial.py firmware/storage/banks_v12.h tests/test_banks_v12.c build/v1.3/
