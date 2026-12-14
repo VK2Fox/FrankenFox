@@ -23,6 +23,13 @@ def prepare(tree):
  p.write_text(s.replace(old,"[BENCH_TX_BAND] = { 220000000, 230000000, false }"))
  # Strict shared UI overlay; abort rather than silently dropping a failed patch.
  run(sys.executable,ROOT/"tools/prepare_multimode_brand.py",tree)
+ # v1.1: expose the existing native DMR dial explicitly in the Talk to menu.
+ p=tree/"core/ui/ui_menus.c";u=p.read_text()
+ old='TR(PICKER_ROW_DIAL_NUMBER, "Dial a number...")'
+ if u.count(old)!=1:raise RuntimeError("Native DMR dial marker changed")
+ u=u.replace(old,'"Manual talkgroup / ID"',1)
+ p.write_text(u)
+
  return tree
 PROFILES={
  "full": {"P25","NXDN","YSF","M17","DSTAR"},
