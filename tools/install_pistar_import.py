@@ -64,6 +64,7 @@ patch('function api() {','''async function ffWriteBank(rows) {
    const c=await connect();if(!c)return;
    await onLine(c);
    if(S.sim||String(c.probe?.board).toLowerCase()!=="dm32")throw Error("Connect a physical DM32 with FF12 support");
+   const {writeBank}=await import("./ff12-transfer.js");
    const result=await withProgress("Write separate talkgroup bank",(bar,signal)=>writeBank(c.transport,rows,(n,total)=>bar.set(n,total),signal));
    say("Talkgroup bank: "+result.verified+" verified; "+result.added+" added. Legacy codeplug unchanged.","ok");
   }catch(e){say("Talkgroup bank transfer stopped: "+e.message,"bad");await dropConnection();}
@@ -71,7 +72,14 @@ patch('function api() {','''async function ffWriteBank(rows) {
 }
 function api() {''')
 patch('get model() { return S.model; },','get model() { return S.model; }, ffWriteBank,')
-patch('import { openRrImport } from "./rrpart.js";','import { openRrImport } from "./rrpart.js";\\nimport { writeBank } from "./ff12-transfer.js";')
+# Report startup failures instead of leaving the editor on Loading indefinitely.
+patch('start();','''start().catch(e=>{
+ console.error("VK2FOX CPS startup",e);
+ const n=document.createElement("p");
+ n.textContent="CPS startup failed: "+(e?.message||String(e))+". Your saved workspace has not been cleared.";
+ n.setAttribute("role","alert");
+ root.prepend(n);
+});''')
 # Native table controls use an independent editable contact limit.
 s=s.replace("LIMITS.contacts","20000")
 p.write_text(s,encoding="utf-8")
