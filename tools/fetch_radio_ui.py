@@ -9,8 +9,9 @@ try:
  cat=json.loads((out.parent/"engine/firmware/releases.json").read_text())
  row=next(r for r in cat["releases"] if r["installable"])
  tag=row["tag"];m=re.fullmatch(r"v0\.0\.(\d+)-alpha",tag)
- if not m or int(m[1])<7:raise ValueError("No matching multimode simulator")
- url=base+tag+"/dm32-vk-ui-v"+m[1]+".tar.gz"
+ if tag=="v1.2.1":url=base+tag+"/dm32-vk-ui-v1.2.1.tar.gz"
+ elif m and int(m[1])>=7:url=base+tag+"/dm32-vk-ui-v"+m[1]+".tar.gz"
+ else:raise ValueError("No matching multimode simulator")
  with urllib.request.urlopen(url,timeout=60) as r:data=r.read(25*1024*1024+1)
  if len(data)>25*1024*1024:raise ValueError("oversized browser package")
  with tarfile.open(fileobj=io.BytesIO(data),mode="r:gz") as t:
