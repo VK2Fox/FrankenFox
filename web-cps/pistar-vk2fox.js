@@ -67,7 +67,7 @@ export function openLibrary(api){
  function networks(){network.replaceChildren(h("option",{value:""},"All networks"),...[...new Set(filterLibrary(saved,mode.value).map(r=>r.network))].sort().map(n=>h("option",{value:n},n)));page=0;draw()}
  async function load(){if(busy)return;busy=true;try{status.textContent="Fetching complete Pi-Star listings…";const res=await fetch("/api/directory",{cache:"no-cache"});if(!res.ok)throw Error("HTTP "+res.status);const data=await res.json();if(!Array.isArray(data.rows)||!Array.isArray(data.report))throw Error("Invalid directory response");const incoming=filterLibrary(data.rows,mode.value,network.value);saved=await storeLibrary(incoming);if(closed)return;const missing=data.report.filter(r=>r.status!=="fresh");status.textContent="Received "+data.rows.length+" entries; saved "+incoming.length+" matching entries. "+(missing.length?"Incomplete sources: "+missing.map(r=>r.protocol+"/"+r.network).join(", "):"All configured sources reported success.");networks()}catch(e){if(!closed)status.textContent="Import failed: "+e.message}finally{busy=false}}
  mode.onchange=networks;network.onchange=()=>{page=0;draw()};query.oninput=()=>{page=0;draw()};
- const d=api.dialog("Pi-Star Talkgroup Library",[h("p",{},"Full browser library, independent of the radio's 1,024 slots. Select All modes and All networks to store every returned entry. No radio writes."),h("label",{},"Mode ",mode),h("label",{},"Network ",network),button("Import and store all matching TGs",load,{primary:true}),status,summary,h("label",{},"Search ",query),h("div",{style:"overflow:auto;max-height:45vh"},h("table",{},h("thead",{},h("tr",{},...["Mode","Network","Type","ID","Name"].map(x=>h("th",{},x)))),body)),h("div",{},prev,pageLabel,next),button("Export saved library JSON",()=>{const url=URL.createObjectURL(new Blob([JSON.stringify(saved,null,2)],{type:"application/json"}));const a=h("a",{href:url,download:"pistar-library.json"});a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}),button("Merge into main codeplug",()=>{const rows=selected();d.close();mergeMain(api,rows)},{primary:true}),button("Add to legacy radio codeplug (1024 max)",()=>openPiStar(api))],null,()=>{},()=>{closed=true},{cancel:"Close"});
+ const d=api.dialog("Pi-Star Talkgroup Library",[h("p",{},"Full browser library, independent of the radio's 1,024 slots. Select All modes and All networks to store every returned entry. No radio writes."),h("label",{},"Mode ",mode),h("label",{},"Network ",network),button("Import and store all matching TGs",load,{primary:true}),status,summary,h("label",{},"Search ",query),h("div",{style:"overflow:auto;max-height:45vh"},h("table",{},h("thead",{},h("tr",{},...["Mode","Network","Type","ID","Name"].map(x=>h("th",{},x)))),body)),h("div",{},prev,pageLabel,next),button("Export saved library JSON",()=>{const url=URL.createObjectURL(new Blob([JSON.stringify(saved,null,2)],{type:"application/json"}));const a=h("a",{href:url,download:"pistar-library.json"});a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}),button("Store in separate talkgroup bank",()=>{const rows=selected();d.close();mergeMain(api,rows)},{primary:true}),button("Add to legacy radio codeplug (1024 max)",()=>openPiStar(api))],null,()=>{},()=>{closed=true},{cancel:"Close"});
  readLibrary().then(rows=>{if(closed||busy)return;saved=rows;status.textContent="Saved library loaded. Use Import to refresh.";networks()}).catch(e=>{if(!closed)status.textContent="Storage error: "+e.message});
 }
 
@@ -75,32 +75,35 @@ export function openExpanded(api,incoming=[]){
  const {h,button}=api;
  const status=h("p",{role:"status"},"Loading expanded codeplug…"),summary=h("p",{}),body=h("tbody",{}),q=h("input",{type:"search",placeholder:"Search expanded contacts"}),mode=h("select",{},...["ALL","DMR","P25","NXDN"].map(m=>h("option",{value:m},m))),pageLabel=h("span",{}),prev=button("Previous",()=>{page--;draw()}),next=button("Next",()=>{page++;draw()});
  let rows=[],page=0,closed=false,busy=true;
- const draw=()=>{const list=rows.filter(r=>(mode.value==="ALL"||r.mode.toUpperCase()===mode.value)&&[r.name,r.id,r.mode,r.network].some(v=>String(v??"").toLowerCase().includes(q.value.toLowerCase())));const pages=Math.max(1,Math.ceil(list.length/100));page=Math.max(0,Math.min(page,pages-1));summary.textContent=rows.length+" / 20,000 expanded contact slots | "+["dmr","p25","nxdn"].map(m=>m.toUpperCase()+": "+rows.filter(r=>r.mode===m).length).join(" · ")+" | Matching: "+list.length;body.replaceChildren(...list.slice(page*100,page*100+100).map(r=>h("tr",{},...["number","mode","id","name","network"].map(k=>h("td",{},String(r[k]??""))))));pageLabel.textContent=" Page "+(page+1)+" of "+pages+" ";prev.disabled=page===0;next.disabled=page>=pages-1};
+ const draw=()=>{const list=rows.filter(r=>(mode.value==="ALL"||r.mode.toUpperCase()===mode.value)&&[r.name,r.id,r.mode,r.network].some(v=>String(v??"").toLowerCase().includes(q.value.toLowerCase())));const pages=Math.max(1,Math.ceil(list.length/100));page=Math.max(0,Math.min(page,pages-1));summary.textContent=rows.length+" / 20,000 independent talkgroup slots | "+["dmr","p25","nxdn"].map(m=>m.toUpperCase()+": "+rows.filter(r=>r.mode===m).length).join(" · ")+" | Matching: "+list.length;body.replaceChildren(...list.slice(page*100,page*100+100).map(r=>h("tr",{},...["number","mode","id","name","network"].map(k=>h("td",{},String(r[k]??""))))));pageLabel.textContent=" Page "+(page+1)+" of "+pages+" ";prev.disabled=page===0;next.disabled=page>=pages-1};
  const exportFile=()=>{if(busy)return;const url=URL.createObjectURL(new Blob([JSON.stringify({format:"vk2fox-expanded-contacts/1",capacity:20000,contacts:rows},null,2)],{type:"application/json"}));const a=h("a",{href:url,download:"frankenfirmware-expanded-contacts.json"});a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};
- api.dialog("Expanded Codeplug – Contacts & Talkgroups",[h("p",{},"Offline expanded contact table. This is a separate development format, not a flashable radio codeplug. Write Radio still uses the legacy workspace and cannot transfer these records."),status,summary,h("label",{},"Mode ",mode),q,h("div",{style:"overflow:auto;max-height:45vh"},h("table",{},h("thead",{},h("tr",{},...["Slot","Mode","ID","Name","Network"].map(x=>h("th",{},x)))),body)),h("div",{},prev,pageLabel,next),button("Export expanded codeplug JSON",exportFile)],null,()=>{},()=>{closed=true},{cancel:"Close"});
+ api.dialog("Expanded Codeplug – Contacts & Talkgroups",[h("p",{},"Independent offline talkgroup bank. This is a separate development format, not a flashable radio codeplug. Write Radio still uses the legacy workspace and cannot transfer these records."),status,summary,h("label",{},"Mode ",mode),q,h("div",{style:"overflow:auto;max-height:45vh"},h("table",{},h("thead",{},h("tr",{},...["Slot","Mode","ID","Name","Network"].map(x=>h("th",{},x)))),body)),h("div",{},prev,pageLabel,next),button("Export expanded codeplug JSON",exportFile)],null,()=>{},()=>{closed=true},{cancel:"Close"});
  q.oninput=mode.onchange=()=>{page=0;draw()};
  (async()=>{try{const result=await storeExpanded(incoming);if(closed)return;rows=result.rows;status.textContent="Added "+result.added+" contacts; "+result.duplicate+" duplicate mode/ID entries; "+result.overflow+" exceed capacity; "+result.unsupported+" unsupported or invalid entries. Saved locally.";draw()}catch(e){if(!closed)status.textContent="Expanded codeplug error: "+e.message}finally{busy=false}})();
 }
 
+// Full directory imports must not consume legacy contact slots.
 export async function mergeMain(api,incoming=null){
  try{
-  const source=incoming??(await storeExpanded([])).rows.map(r=>({protocol:r.mode.toUpperCase(),kind:"talkgroup",address:String(r.id),name:r.name,network:r.network}));
-  const m=api.model, existing=new Set(m.contacts.filter(c=>c.type==="group"&&!c.trunk).map(c=>(c.mode??"any")+":"+c.id)),used=new Set(m.contacts.map(c=>c.number));
-  let slot=1,duplicates=0,overflow=0,invalid=0;
-  const candidates=[];
-  for(const r of source){
-   const mode=String(r.protocol).toLowerCase(),id=Number(r.address),range=ID_RANGES[mode]?.group;
-   if(r.kind!=="talkgroup"||!range||!modes.includes(mode)||!/^\d+$/.test(String(r.address))||!Number.isSafeInteger(id)||id<range[0]||id>range[1]){invalid++;continue}
-   const key=mode+":"+id;
-   if(existing.has(key)||existing.has("any:"+id)){duplicates++;continue}
-   if(m.contacts.length+candidates.length>=20000){overflow++;continue}
-   while(used.has(slot))slot++;if(slot>20000){overflow++;continue}
-   candidates.push(newContact({number:slot,name:nameFor(r.name,id),id,mode,type:"group",timeslot:0}));used.add(slot++);existing.add(key);
-  }
-  if(candidates.length)api.change("Merge expanded talkgroups into main codeplug",()=>{m.contacts.push(...candidates)});
-  api.show("talkgroups");
-  api.say("Main codeplug: "+m.contacts.length+" contacts; "+candidates.length+" added, "+duplicates+" duplicates, "+overflow+" over capacity, "+invalid+" unsupported. Expanded radio writes and legacy exports are blocked.","info");
- }catch(e){api.say("Merge failed: "+e.message,"bad")}
+  const source=incoming??(await readLibrary());
+  const result=await storeExpanded(source);
+  api.say("Separate talkgroup library: "+result.rows.length+" stored; "+result.added+" added; "+result.duplicate+" duplicate; "+result.overflow+" over capacity; "+result.unsupported+" unsupported. Radio codeplug and contacts unchanged. Expanded radio transfer is not enabled.","info");
+  openExpanded(api);
+ }catch(e){api.say("Talkgroup library import failed: "+e.message,"bad")}
+}
+export async function recoverLegacyWorkspace(api){
+ try{
+  const m=api.model,extra=m.contacts.filter(c=>c.number>1024);
+  if(!extra.length)return api.say("No expanded records to move.","info");
+  const set=new Set(extra),ref=c=>set.has(c)||Number(c?.number??c)>1024;
+  if(extra.some(c=>c.type!=="group"||c.trunk||c.folder||c.zone||!modes.includes(c.mode))||[...m.channels,...(m.vfo||[])].some(c=>c&&ref(c.contact))||m.rxLists.some(l=>l.contacts.some(ref)))throw Error("Expanded contacts have references or unsupported metadata. Save expanded project and review manually.");
+  if(!window.confirm("Move "+extra.length+" expanded talkgroups to the separate local library? Legacy contact slots and radio settings remain unchanged. Save an expanded project first."))return;
+  const result=await storeExpanded(extra.map(c=>({protocol:c.mode.toUpperCase(),kind:"talkgroup",address:String(c.id),name:c.name,network:"Recovered workspace"})));
+  if(result.overflow||result.unsupported)throw Error("Library incomplete; workspace unchanged.");
+  if(api.model!==m||extra.some(c=>!m.contacts.includes(c)))throw Error("Workspace changed; retry.");
+  api.change("Move expanded talkgroups to separate library",()=>{m.contacts=m.contacts.filter(c=>!set.has(c));});
+  api.say("Moved "+extra.length+" expanded records to separate library. Review legacy contacts and Problems before writing.","ok");
+ }catch(e){api.say("Recovery refused: "+e.message,"bad")}
 }
 export function mergedTalkgroups(api){
  const {h,button}=api;let page=0;
