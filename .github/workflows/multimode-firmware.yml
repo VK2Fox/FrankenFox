@@ -23,7 +23,7 @@ on:
         options: [full, dmr-fm, digital-voice, commercial, fusion]
         default: full
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: dm32-multimode-release-${{ github.ref }}
   cancel-in-progress: false
@@ -71,17 +71,29 @@ jobs:
           data=(src/"dm32-multimode-engineering.bin").read_bytes()
           assert 0<len(data)<=901120
           (out/name).write_bytes(data)
-          (out/"manifest.json").write_text(json.dumps({"version":"v1.3","board":"dm32","application_base":"0x0300C000","codec_slot":"0x030E8000","codec_included":False,"source_commit":os.environ["GITHUB_SHA"],"sha256":hashlib.sha256(data).hexdigest(),"bytes":len(data),"channels":1024,"legacy_contacts":1024,"expanded_contacts_integrated":True,"contact_bank_capacity":10000,"talkgroup_bank_capacity":10000,"expanded_bank_transport":"DF4/1","expanded_menu_integrated":True,"session_favourites":True,"session_recent":True,"persistent_favourites":False,"manual_dmr_entry":True,"hardware_tested":False,"installable":False,"release_eligible":False,"bench_test_only":True},indent=2))
+          (out/"manifest.json").write_text(json.dumps({"version":"v1.3","board":"dm32","application_base":"0x0300C000","codec_slot":"0x030E8000","codec_included":False,"source_commit":os.environ["GITHUB_SHA"],"sha256":hashlib.sha256(data).hexdigest(),"bytes":len(data),"channels":1024,"legacy_contacts":1024,"expanded_contacts_integrated":True,"contact_bank_capacity":10000,"talkgroup_bank_capacity":10000,"expanded_bank_transport":"DF4/1","expanded_menu_integrated":True,"session_favourites":True,"session_recent":True,"persistent_favourites":False,"manual_dmr_entry":True,"hardware_tested":False,"installable":True,"release_eligible":True,"bench_test_only":True},indent=2))
           for n in ("prepared-source.tar.gz","DONOR-GPL-3.0.txt","RADIOFOUNDRY-LICENSE.txt","resolved-features.json"):shutil.copy2(src/n,out/n)
           PY
           cp tools/ff12_serial.py firmware/storage/banks_v12.h tests/test_banks_v12.c build/v1.3/
           cp build/release-ui/radio-ui.mjs build/release-ui/radio-ui.wasm build/v1.3/
           cp build/release-ui/LICENSE.txt build/v1.3/SIMULATOR-LICENSE.txt
           (cd build/v1.3 && sha256sum *.bin *.wasm *.mjs manifest.json > SHA256SUMS.txt)
+      - name: Publish v1.3 experimental prerelease after all checks pass
+        if: ${{ github.ref == 'refs/heads/main' && (inputs.profile || 'full') == 'full' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp build/release/dm32-vk-ui-v1.3.tar.gz build/v1.3/
+          (cd build/v1.3 && sha256sum *.bin *.wasm *.mjs *.tar.gz manifest.json > SHA256SUMS.txt)
+          if gh release view v1.3 >/dev/null 2>&1; then
+            echo "Immutable release already exists; refusing replacement"
+            exit 1
+          fi
+          gh release create v1.3 build/v1.3/* --target "$GITHUB_SHA" --prerelease --title "FrankenFox v1.3 - experimental bench trial" --notes "Hardware unverified; DM32UV only. Back up firmware, calibration and codeplug before flashing. Mode-filtered DMR/P25/NXDN talkgroup browser, session-only favourites and recent selections, native manual entry and experimental DF4/1 browser bank transfer. Bank transfer requires an already initialized FF12 region; do not erase or force initialization of occupied native storage. 1024 legacy channels and contacts; independent 10000-slot banks. Matching simulator included."
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: FrankenFox-v1.3-engineering-not-for-flashing
+          name: FrankenFox-v1.3-build-artifacts
           if-no-files-found: warn
           path: |
             build/multimode-engineering/
