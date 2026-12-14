@@ -9,7 +9,7 @@ try:
  cat=json.loads((out.parent/"engine/firmware/releases.json").read_text())
  row=next(r for r in cat["releases"] if r["installable"])
  tag=row["tag"];m=re.fullmatch(r"v0\.0\.(\d+)-alpha",tag)
- if tag=="v1.2.1":url=base+tag+"/dm32-vk-ui-v1.2.1.tar.gz"
+ if tag in ("v1.2.1","v1.3"):url=base+tag+"/dm32-vk-ui-"+tag+".tar.gz"
  elif m and int(m[1])>=7:url=base+tag+"/dm32-vk-ui-v"+m[1]+".tar.gz"
  else:raise ValueError("No matching multimode simulator")
  with urllib.request.urlopen(url,timeout=60) as r:data=r.read(25*1024*1024+1)
