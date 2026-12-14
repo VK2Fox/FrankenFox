@@ -38,6 +38,20 @@ bool codeplug_ff12_get(unsigned bank,uint16_t slot,uint8_t raw[32])
  if(bank>1)return false;
  storage_lock();bool ok=ff12_get(&ff12_device,(ff12_bank)bank,slot,raw);storage_unlock();return ok;
 }
+/* Read a bounded page of matching talkgroups, avoiding a 20 KB RAM index. */
+unsigned codeplug_ff12_page(unsigned mode,uint16_t start,uint16_t *slots,unsigned cap)
+{
+ if(mode<1||mode>3||start<1||start>FF12_CAP||!slots||!cap)return 0;
+ unsigned count=0;uint8_t raw[32];uint32_t off;
+ storage_lock();
+ if(ff12_ready(&ff12_device)){
+  for(uint32_t n=start;n<=FF12_CAP&&count<cap;n++){
+   if(!ff12_offset(FF12_TG,n,&off)||!ff12_rd(NULL,off,raw,32))break;
+   if(raw[20]==mode&&ff12_valid(FF12_TG,raw)&&ff12_num(raw+28)==ff12_crc(raw,28))slots[count++]=(uint16_t)n;
+  }
+ }
+ storage_unlock();return count;
+}
 bool codeplug_ff12_add(unsigned bank,uint16_t slot,const uint8_t raw[28])
 {
  if(bank>1)return false;
@@ -50,7 +64,8 @@ p=root/"core/codeplug/codeplug.h"
 s=p.read_text()
 # Insert declarations before final include guard.
 i=s.rfind("#endif");assert i>=0
-s=s[:i]+'''bool codeplug_ff12_ready(void);
+s=s[:i]+'''unsigned codeplug_ff12_page(unsigned mode,uint16_t start,uint16_t *slots,unsigned cap);
+bool codeplug_ff12_ready(void);
 bool codeplug_ff12_init(void);
 bool codeplug_ff12_get(unsigned bank,uint16_t slot,uint8_t raw[32]);
 bool codeplug_ff12_add(unsigned bank,uint16_t slot,const uint8_t raw[28]);
