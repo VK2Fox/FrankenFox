@@ -72,13 +72,25 @@ def build(out):
             reporting.write_bytes(original_reporting)
             importer.unlink(missing_ok=True)
             (editor.parent/"pistar-library.js").unlink(missing_ok=True)
+            (editor.parent/"ff12-transfer.js").unlink(missing_ok=True)
+            (editor.parent/"engineering.js").unlink(missing_ok=True)
         shutil.copy2(src/"LICENSE",engine/"UPSTREAM-LICENSE.txt")
         run(sys.executable,str(ROOT/"tools/customize_engine.py"),str(engine))
-        assert "Auto import Pi-Star TGs" in (engine/"static/js/editor/app.js").read_text()
-        assert "pistar-vk2fox.js?v=" in (engine/"static/js/editor/app.js").read_text()
+        assert "Auto import Pi-Star TGs" in (engine/"static/js/editor/engineering.js").read_text()
+        assert "pistar-vk2fox.js?v=" in (engine/"static/js/editor/engineering.js").read_text()
         assert (engine/"static/js/editor/pistar-vk2fox.js").is_file()
         assert (engine/"static/js/editor/pistar-library.js").is_file()
-        assert "Pi-Star Library" in (engine/"static/js/editor/app.js").read_text()
+        assert "Pi-Star Library" in (engine/"static/js/editor/engineering.js").read_text()
+        assert "pistar-vk2fox.js" not in (engine/"static/js/editor/app.js").read_text()
+        # Same relative asset base and IndexedDB origin as the public CPS.
+        import re
+        public_page=engine/"codeplug/index.html"
+        page=public_page.read_text()
+        private_page,n=re.subn(r'(/editor/)app\\.js(?=[?"\\\'])',r'\\1engineering.js',page)
+        if n!=1:raise RuntimeError("CPS script tag marker mismatch")
+        private_page=private_page.replace("VK2FOX Web CPS","VK2FOX Engineering CPS")
+        (engine/"codeplug/engineering.html").write_text(private_page)
+        assert (engine/"static/js/editor/ff12-transfer.js").is_file()
         site_json=engine/"data/site.json"
         site_data=json.loads(site_json.read_text())
         site_data.pop("reports",None)
