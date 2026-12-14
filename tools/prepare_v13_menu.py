@@ -109,3 +109,30 @@ s=s.replace(a,a+'''
         }
 #endif
 ''',1);p.write_text(s)
+
+# Host UI uses an independent service stub, not the physical codeplug backend.
+# Provide deterministic synthetic records for the simulator and UI regression tests.
+p=root/"core/ui/ui_svc_stub.c"
+s=p.read_text()
+s+=r'''
+/* FF12 synthetic host data, never linked into the radio firmware. */
+static const struct {unsigned mode;uint32_t id;const char *name;} ff12_mock[]={
+ {1,91,"Worldwide"},{1,505,"Australia"},{2,65000,"NXDN sample"},{3,10100,"P25 sample"}
+};
+unsigned codeplug_ff12_page(unsigned mode,uint16_t start,uint16_t *slots,unsigned cap)
+{
+ unsigned n=0;
+ for(unsigned i=0;i<sizeof ff12_mock/sizeof ff12_mock[0]&&n<cap;i++)
+  if(i+1>=start&&ff12_mock[i].mode==mode)slots[n++]=(uint16_t)(i+1);
+ return n;
+}
+bool codeplug_ff12_get(unsigned bank,uint16_t slot,uint8_t raw[32])
+{
+ if(bank!=1||!slot||slot>sizeof ff12_mock/sizeof ff12_mock[0])return false;
+ unsigned i=slot-1;
+ memset(raw,0,32);memcpy(raw,ff12_mock[i].name,strlen(ff12_mock[i].name));
+ for(unsigned k=0;k<4;k++)raw[16+k]=(uint8_t)(ff12_mock[i].id>>(8*k));
+ raw[20]=(uint8_t)ff12_mock[i].mode;return true;
+}
+'''
+p.write_text(s)
