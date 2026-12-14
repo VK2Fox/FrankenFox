@@ -58,6 +58,20 @@ patch('async function openPicked(name, bytes) {','''async function openPicked(na
 # Extend file picker without modifying legacy transport.
 s=s.replace('accept: ".bin,.zip,.yaml,.yml,.csv,.txt"','accept: ".bin,.zip,.yaml,.yml,.csv,.txt,.json"')
 patch('encode: () => encode(S.model),','encode: () => { if(expandedActive())throw Error("Use Save expanded project; legacy export cannot preserve expanded records."); return encode(S.model); },')
+patch('function api() {','''async function ffWriteBank(rows) {
+ return exclusive(async()=>{
+  try{
+   const c=await connect();if(!c)return;
+   await onLine(c);
+   if(S.sim||String(c.probe?.board).toLowerCase()!=="dm32")throw Error("Connect a physical DM32 with FF12 support");
+   const result=await withProgress("Write separate talkgroup bank",(bar,signal)=>writeBank(c.transport,rows,(n,total)=>bar.set(n,total),signal));
+   say("Talkgroup bank: "+result.verified+" verified; "+result.added+" added. Legacy codeplug unchanged.","ok");
+  }catch(e){say("Talkgroup bank transfer stopped: "+e.message,"bad");await dropConnection();}
+ });
+}
+function api() {''')
+patch('get model() { return S.model; },','get model() { return S.model; }, ffWriteBank,')
+patch('import { openRrImport } from "./rrpart.js";','import { openRrImport } from "./rrpart.js";\\nimport { writeBank } from "./ff12-transfer.js";')
 # Native table controls use an independent editable contact limit.
 s=s.replace("LIMITS.contacts","20000")
 p.write_text(s,encoding="utf-8")
@@ -76,3 +90,5 @@ for name in ("kpg.js","columns.js"):
 
 shutil.copy2(pathlib.Path(__file__).resolve().parents[1]/"web-cps/pistar-vk2fox.js",p.parent/"pistar-vk2fox.js")
 shutil.copy2(pathlib.Path(__file__).resolve().parents[1]/"web-cps/pistar-library.js",p.parent/"pistar-library.js")
+
+shutil.copy2(pathlib.Path(__file__).resolve().parents[1]/"web-cps/ff12-transfer.js",p.parent/"ff12-transfer.js")
