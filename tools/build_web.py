@@ -54,6 +54,11 @@ def build(out):
         assert "api.radiofoundry.org" not in (engine/"static/js/flasher/app.js").read_text()
         assert "https://github.com/VK2Fox/FrankenFox/issues/new" in (engine/"static/js/report.js").read_text()
         run(sys.executable,str(ROOT/"tools/build_release_catalog.py"),str(engine/"firmware"))
+        # The upstream flasher reads this optional bundle index even for published releases.
+        # Preserve a generated index if present; do not fabricate firmware metadata.
+        bundle=engine/"firmware/bundled.json"
+        if not bundle.is_file():
+            print("WARNING: upstream bundled.json not generated; inspect loader bundle fallback")
         shutil.copytree(ROOT/"web-cps",staged/"directory",ignore=shutil.ignore_patterns("README.md","cps.html","cps.js"))
         shutil.copy2(ROOT/"web-suite/index.html",staged/"index.html")
         for name in ("simulator.html","simulator.css","simulator.js","simulator-model.js","radio-ui.html","radio-ui.js","startup-image.html","startup-image.js","startup-image-model.js","frankenfox.svg","multimode.html","multimode.js","multimode-model.js"):
