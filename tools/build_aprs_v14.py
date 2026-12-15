@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""Build an isolated APRS bench image; never overwrite a released version."""
+import pathlib, json, re, hashlib, shutil, os
+from build_multimode_firmware import ROOT, prepare, run, output
+tree=prepare(ROOT/"build/aprs-v14-source")
+p=tree/"core/aprs/aprs.c"
+s=p.read_text()
+old="c->region = APRS_REGION_NA;"
+if s.count(old)!=1: raise RuntimeError("APRS default marker changed")
+p.write_text(s.replace(old,"c->region = APRS_REGION_AU;",1))
+flags=["CONFIG_"+x+"=y" for x in ("P25","P25_TRUNK","NXDN","YSF","M17","DSTAR","APRS","APRS_AFSK","APRS_DMR","APRS_RX","APRS_IGATE","GPS","MDC1200")]
+flags+=["CONFIG_"+x+"=n" for x in ("NET_HTTP","SFR","SATELLITE_TLE","MONITOR_SCAN","CW","AIR_RAW")]
+tool=tree/"tools/docker/csky-toolchain/run.sh"
+run(tool,"make","-j2","BOARD=dm32",*flags,"all","stack-check",cwd=tree)
+run(tool,"make","BOARD=dm32",*flags,"size",cwd=tree)
+resolved=output(tool,"make","-s","BOARD=dm32",*flags,"print-config",cwd=tree)
+features=dict(re.findall(r"(?m)^([A-Z][A-Z0-9_]+)=(y|n)$",resolved))
+for x in ("APRS","APRS_AFSK","APRS_DMR","APRS_RX","APRS_IGATE","GPS","P25","NXDN","YSF","M17","DSTAR"):
+ if features.get(x)!="y": raise RuntimeError("Missing "+x)
+out=ROOT/"build/aprs-v14";out.mkdir(parents=True,exist_ok=True)
+data=(tree/"build/dm32/rfoundry_dm32.bin").read_bytes()
+if not 0<len(data)<=901120:raise RuntimeError("Invalid application size")
+name="FrankenFox-DM32-v1.4-APRS-bench.bin"
+(out/name).write_bytes(data)
+(out/"resolved-features.json").write_text(json.dumps(features,indent=2))
+(out/"manifest.json").write_text(json.dumps({"version":"v1.4-aprs-bench","board":"dm32","source_commit":os.environ.get("GITHUB_SHA"),"sha256":hashlib.sha256(data).hexdigest(),"bytes":len(data),"codec_included":False,"hardware_tested":False,"installable":False,"release_eligible":False,"bench_test_only":True,"default_aprs_region":"AU","n2ugs_map_integrated":False},indent=2))
+shutil.copy2(tree/"LICENSE",out/"RADIOFOUNDRY-LICENSE.txt")
+shutil.copy2(ROOT/"upstream/dm32-nxdn-p25/LICENSE",out/"DONOR-GPL-3.0.txt")
+run("git","-C",tree,"diff","--check")
+run("tar","--exclude=.git","--exclude=build","-czf",out/"prepared-source.tar.gz","-C",tree,".")
