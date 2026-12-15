@@ -6,7 +6,7 @@ on:
       - '.github/workflows/aprs-v14.yml'
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -23,6 +23,34 @@ jobs:
           (cd "$T" && ./aprsTest && ./aprsRadioTest)
       - name: Run bank regression
         run: cc -std=c11 -Wall -Wextra -Werror tests/test_banks_v12.c -o /tmp/banks && /tmp/banks
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 3.1.74
+      - name: Build matching APRS simulator
+        run: |
+          python3 tools/build_multimode_sim.py build/aprs-v14-source build/aprs-ui build/aprs-v14/resolved-features.json "$GITHUB_SHA"
+          python3 -c 'import json,pathlib; p=pathlib.Path("build/aprs-ui/release.json"); m=json.loads(p.read_text()); m["version"]="v1.4"; p.write_text(json.dumps(m))'
+          (cd build/aprs-ui && sha256sum radio-ui.mjs radio-ui.wasm LICENSE.txt DONOR-GPL-3.0.txt release.json > SHA256SUMS.txt)
+          tar -C build/aprs-ui -czf build/aprs-v14/dm32-vk-ui-v1.4.tar.gz radio-ui.mjs radio-ui.wasm LICENSE.txt DONOR-GPL-3.0.txt release.json SHA256SUMS.txt
+      - name: Package verified experimental release
+        run: |
+          python3 - <<'PY'
+          import pathlib,json
+          p=pathlib.Path("build/aprs-v14")
+          (p/"FrankenFox-DM32-v1.4-APRS-bench.bin").rename(p/"FrankenFox-DM32-v1.4.bin")
+          f=p/"manifest.json"
+          m=json.loads(f.read_text())
+          m.update(version="v1.4",application_base="0x0300C000",codec_slot="0x030E8000",installable=True,release_eligible=True,contacts=1024)
+          f.write_text(json.dumps(m,indent=2))
+          PY
+          (cd build/aprs-v14 && sha256sum *.bin *.tar.gz manifest.json resolved-features.json > SHA256SUMS.txt)
+      - name: Publish immutable v1.4 prerelease
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view v1.4 >/dev/null 2>&1; then echo "Release already exists; not replacing"; exit 0; fi
+          gh release create v1.4 build/aprs-v14/* --target "$GITHUB_SHA" --prerelease --title "FrankenFox v1.4 APRS experimental" --notes "Australian APRS defaults, native APRS regression and matching simulator build. Hardware unverified, bench testing only. Back up radio before flashing; retain v1.3 recovery. N2UGS map and radiosonde extensions not included."
       - uses: actions/upload-artifact@v4
         with:
           name: FrankenFox-v1.4-APRS-bench
