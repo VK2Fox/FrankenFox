@@ -1,0 +1,30 @@
+name: FrankenFox v1.4 APRS bench build
+on:
+  push:
+    paths:
+      - 'tools/build_aprs_v14.py'
+      - '.github/workflows/aprs-v14.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: git submodule update --init upstream/dm32-nxdn-p25
+      - name: Compile full multimode APRS image
+        run: python3 tools/build_aprs_v14.py
+      - name: Run APRS host regression tests
+        run: |
+          T=build/aprs-v14-source/tests/host
+          make -C "$T" -j2 aprsTest aprsRadioTest
+          (cd "$T" && ./aprsTest && ./aprsRadioTest)
+      - name: Run bank regression
+        run: cc -std=c11 -Wall -Wextra -Werror tests/test_banks_v12.c -o /tmp/banks && /tmp/banks
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FrankenFox-v1.4-APRS-bench
+          path: build/aprs-v14/
+          if-no-files-found: error
