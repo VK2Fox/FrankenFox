@@ -8,6 +8,16 @@ s=p.read_text()
 old="c->region = APRS_REGION_NA;"
 if s.count(old)!=1: raise RuntimeError("APRS default marker changed")
 p.write_text(s.replace(old,"c->region = APRS_REGION_AU;",1))
+# The upstream host fixture assumes the North American factory default.
+# Change only the default-region assertion and its simulated RF frequency.
+# Keep the independent corrupted-settings fallback test unchanged.
+t=tree/"tests/host/aprsRadioTest.c"
+s=t.read_text()
+for old,new in (("144390000u","145175000u"),("!c.tx_on && c.region == APRS_REGION_NA && aprs_cfg_freq(&c) == APRS_HZ","!c.tx_on && c.region == APRS_REGION_AU && aprs_cfg_freq(&c) == APRS_HZ")):
+ if s.count(old)!=1: raise RuntimeError("APRS test fixture marker changed: "+old)
+ s=s.replace(old,new,1)
+t.write_text(s)
+
 flags=["CONFIG_"+x+"=y" for x in ("P25","P25_TRUNK","NXDN","YSF","M17","DSTAR","APRS","APRS_AFSK","APRS_DMR","APRS_RX","APRS_IGATE","GPS","MDC1200")]
 flags+=["CONFIG_"+x+"=n" for x in ("NET_HTTP","SFR","SATELLITE_TLE","MONITOR_SCAN","CW","AIR_RAW")]
 tool=tree/"tools/docker/csky-toolchain/run.sh"
