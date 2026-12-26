@@ -1,0 +1,15 @@
+name: FrankenFox v1.6 host signal foundations
+on:
+  push:
+    branches: [development/v2]
+    paths: ['firmware/signals/**','tests/test_pocsag.c','tools/capacity_v15_plan.py','.github/workflows/v16-host.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined firmware/signals/pocsag.c tests/test_pocsag.c -o /tmp/pocsag && /tmp/pocsag
+      - run: python3 tools/capacity_v15_plan.py

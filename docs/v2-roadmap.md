@@ -45,3 +45,6 @@ No firmware release is implied by this roadmap. Development candidates are quara
 
 ## v1.5 engineering work in this branch
 FF12/2 adds explicit vacancy/corruption/I/O status and matching read-only preflight, preserving the on-flash FF12 record layout. Legacy DF4/1 read operations remain but the new write clients require protocol 2. The new build workflow produces engineering-only artifacts without publishing releases. Channel counts remain 1024 until a physical migration design is verified.
+
+## v1.6 first host module
+POCSAG receive-only framing and BCH/parity checking implemented and tested with synthetic input. RF reception, UI, text decoding and FLEX are pending. A 4,000-channel relative byte budget is available in `tools/capacity_v15_plan.py`; it assigns no physical addresses.

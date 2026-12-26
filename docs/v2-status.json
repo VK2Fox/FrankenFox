@@ -41,8 +41,8 @@
       "title": "Signal tools",
       "items": [
         [
-          "POCSAG / FLEX receive-only decoders",
-          "planned"
+          "POCSAG RX bitstream framing and BCH/parity validation (RF/UI integration and FLEX pending)",
+          "engineering"
         ],
         [
           "Spectrum / waterfall / RSSI graph",
