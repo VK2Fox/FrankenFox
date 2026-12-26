@@ -20,7 +20,7 @@ def main():
    if len(r)!=40 or r[:3]!=prefix:raise RuntimeError("No FF12 reply")
    return r
   r=cmd(0)
-  if r[3]!=1 or r[4]!=1 or r[6:8]!=b"\x27\x10":raise RuntimeError("Unsupported bank protocol")
+  if r[3]!=1 or r[4]!=2 or r[6:8]!=b"\x27\x10":raise RuntimeError("Safe FF12/2 protocol required")
   print("FF12 detected; initialized:",bool(r[5]))
   if a.initialize or rows:
    port.write(b"C\x00");port.flush()
@@ -28,14 +28,18 @@ def main():
    try:
     if a.initialize and not r[5] and cmd(1,b"FF12")[3]!=1:raise RuntimeError("Native area not blank or initialization failed")
     if not cmd(0)[5]:raise RuntimeError("Bank not initialized")
+    pending=[]
     for slot,raw in rows:
-     addr=struct.pack(">BH",1,slot);old=cmd(2,addr)
-     if old[3]:
-      if old[8:36]!=raw:raise RuntimeError("Occupied slot "+str(slot))
-     else:
-      if cmd(3,addr+raw+b"FF12")[3]!=1:raise RuntimeError("Write refused at "+str(slot))
-     check=cmd(2,addr)
-     if not check[3] or check[8:36]!=raw or struct.unpack("<I",check[36:40])[0]!=zlib.crc32(raw):raise RuntimeError("Readback mismatch")
+     addr=struct.pack(">BH",1,slot);old=cmd(4,addr)
+     if old[4:7]!=addr:raise RuntimeError("Wrong slot response")
+     if old[3]==1:
+      if old[8:36]!=raw or struct.unpack("<I",old[36:40])[0]!=zlib.crc32(raw):raise RuntimeError("Occupied or invalid slot "+str(slot))
+     elif old[3]==2:pending.append((slot,addr,raw))
+     else:raise RuntimeError("Corrupt or unreadable slot "+str(slot)+"; no records written")
+    for slot,addr,raw in pending:
+     if cmd(3,addr+raw+b"FF12")[3]!=1:raise RuntimeError("Write refused at "+str(slot))
+     check=cmd(4,addr)
+     if check[3]!=1 or check[4:7]!=addr or check[8:36]!=raw or struct.unpack("<I",check[36:40])[0]!=zlib.crc32(raw):raise RuntimeError("Readback mismatch")
     print("Verified",len(rows),"talkgroups")
    finally:port.write(b"C\x05");port.flush()
   if a.backup:
@@ -43,7 +47,11 @@ def main():
    out=[]
    for bank in range(2):
     for slot in range(1,10001):
-     r=cmd(2,struct.pack(">BH",bank,slot))
-     if r[3]:out.append({"bank":bank,"slot":slot,"raw":r[8:].hex()})
+     addr=struct.pack(">BH",bank,slot);r=cmd(4,addr)
+     if r[4:7]!=addr:raise RuntimeError("Wrong slot response")
+     if r[3]==1:
+      if struct.unpack("<I",r[36:40])[0]!=zlib.crc32(r[8:36]):raise RuntimeError("Bad record CRC")
+      out.append({"bank":bank,"slot":slot,"raw":r[8:].hex()})
+     elif r[3]!=2:raise RuntimeError("Backup refused: unreadable or corrupt bank/slot "+str((bank,slot)))
    with open(a.backup,"x",encoding="utf-8") as f:json.dump({"format":"ff12-raw-backup/1","records":out},f)
 if __name__=="__main__":main()

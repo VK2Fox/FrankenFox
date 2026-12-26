@@ -20,18 +20,18 @@ export async function writeBank(transport,rows,progress=()=>{},signal){
   stream.take(40);return r;
  }
  const probe=await cmd(0);
- if(probe[3]!==1||probe[4]!==1||probe[6]!==39||probe[7]!==16)throw Error("Unsupported FF12 protocol");
+ if(probe[3]!==1||probe[4]!==2||probe[6]!==39||probe[7]!==16)throw Error("Safe FF12/2 protocol required. Use the matching v1.5 engineering build; no write performed.");
  if(!probe[5])throw Error("Bank not initialized. Native storage must be inspected before initialization; no write performed.");
  const address=slot=>[1,slot>>8,slot&255];
  function check(r,slot){if(!equal(r.slice(4,7),bytes(...address(slot))))throw Error("Wrong slot response");if(r[3]===1&&new DataView(r.buffer,r.byteOffset,r.byteLength).getUint32(36,true)!==crc32(r.slice(8,36)))throw Error("Invalid readback CRC at "+slot);}
  const pending=[];
- for(let i=0;i<plan.length;i++){stop();const x=plan[i],r=await cmd(2,address(x.slot));check(r,x.slot);if(r[3]===1){if(!equal(r.slice(8,36),x.raw))throw Error("Occupied slot "+x.slot+" differs; no changes made");}else pending.push(x);progress(i+1,2*plan.length);}
+ for(let i=0;i<plan.length;i++){stop();const x=plan[i],r=await cmd(4,address(x.slot));check(r,x.slot);if(r[3]===1){if(!equal(r.slice(8,36),x.raw))throw Error("Occupied slot "+x.slot+" differs; no changes made");}else if(r[3]===2)pending.push(x);else throw Error("Slot "+x.slot+" is corrupt or unreadable; no changes made");progress(i+1,2*plan.length);}
  if(!pending.length){progress(2*plan.length,2*plan.length);return {verified:plan.length,added:0};}
  stop();stream.clear();await stream.write(bytes(67,0));
  const ack=await link.waitFor(b=>b.length?b[0]:undefined);
  if(ack!==45)throw Error("Programming session refused");
  stream.take(1);let added=0;
- try{for(const x of pending){stop();const r=await cmd(3,[...address(x.slot),...x.raw,70,70,49,50],60000);check(r,x.slot);if(r[3]!==1||!equal(r.slice(8,36),x.raw))throw Error("Write refused at "+x.slot+"; earlier verified records retained");const verify=await cmd(2,address(x.slot));check(verify,x.slot);if(verify[3]!==1||!equal(verify.slice(8,36),x.raw))throw Error("Readback failed at "+x.slot);added++;progress(plan.length+added,2*plan.length);}}
+ try{for(const x of pending){stop();const r=await cmd(3,[...address(x.slot),...x.raw,70,70,49,50],60000);check(r,x.slot);if(r[3]!==1||!equal(r.slice(8,36),x.raw))throw Error("Write refused at "+x.slot+"; earlier verified records retained");const verify=await cmd(4,address(x.slot));check(verify,x.slot);if(verify[3]!==1||!equal(verify.slice(8,36),x.raw))throw Error("Readback failed at "+x.slot);added++;progress(plan.length+added,2*plan.length);}}
  finally{await link.cpsClose();}
  progress(2*plan.length,2*plan.length);return {verified:plan.length,added};
 }

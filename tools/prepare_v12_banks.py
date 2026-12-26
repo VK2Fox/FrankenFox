@@ -33,6 +33,11 @@ bool codeplug_ff12_init(void)
 {
  storage_lock();bool ok=storage_ready()&&ff12_init(&ff12_device);storage_unlock();return ok;
 }
+unsigned codeplug_ff12_inspect(unsigned bank,uint16_t slot,uint8_t raw[32])
+{
+ if(bank>1)return 0;
+ storage_lock();unsigned status=ff12_inspect(&ff12_device,(ff12_bank)bank,slot,raw);storage_unlock();return status;
+}
 bool codeplug_ff12_get(unsigned bank,uint16_t slot,uint8_t raw[32])
 {
  if(bank>1)return false;
@@ -67,6 +72,7 @@ i=s.rfind("#endif");assert i>=0
 s=s[:i]+'''unsigned codeplug_ff12_page(unsigned mode,uint16_t start,uint16_t *slots,unsigned cap);
 bool codeplug_ff12_ready(void);
 bool codeplug_ff12_init(void);
+unsigned codeplug_ff12_inspect(unsigned bank,uint16_t slot,uint8_t raw[32]);
 bool codeplug_ff12_get(unsigned bank,uint16_t slot,uint8_t raw[32]);
 bool codeplug_ff12_add(unsigned bank,uint16_t slot,const uint8_t raw[28]);
 '''+s[i:]
@@ -82,13 +88,14 @@ static void ff12_command(size_t n)
 {
  uint8_t out[40]={'D',0xF4,n>2?req[2]:0,0};
  unsigned op=out[2];
- if(op==0&&n==3){out[3]=1;out[4]=1;out[5]=codeplug_ff12_ready();out[6]=0x27;out[7]=0x10;}
+ if(op==0&&n==3){out[3]=1;out[4]=2;out[5]=codeplug_ff12_ready();out[6]=0x27;out[7]=0x10;}
  else if(op==1&&n==7&&programming&&sector==NULL&&!memcmp(req+3,"FF12",4))
   out[3]=codeplug_ff12_init();
- else if((op==2&&n==6)||(op==3&&n==38&&programming&&sector==NULL&&!memcmp(req+34,"FF12",4))){
+ else if(((op==2||op==4)&&n==6)||(op==3&&n==38&&programming&&sector==NULL&&!memcmp(req+34,"FF12",4))){
   unsigned bank=req[3];uint16_t slot=be16(req+4);
   out[4]=req[3];out[5]=req[4];out[6]=req[5];
-  if(op==2)out[3]=codeplug_ff12_get(bank,slot,out+8);
+  if(op==4)out[3]=codeplug_ff12_inspect(bank,slot,out+8);
+  else if(op==2)out[3]=codeplug_ff12_get(bank,slot,out+8);
   else if(codeplug_ff12_add(bank,slot,req+6))out[3]=codeplug_ff12_get(bank,slot,out+8);
  }
  send(out,sizeof out);
@@ -96,7 +103,7 @@ static void ff12_command(size_t n)
 static int needed(void)''')
 replace("switch (req[0]) {\n\tcase 'R':\n\t\treturn 8;",'''if(req[0]=='D' && req_len>=2 && req[1]==0xF4){
   if(req_len<3)return 0;
-  switch(req[2]){case 0:return 3;case 1:return 7;case 2:return 6;case 3:return 38;default:return 3;}
+  switch(req[2]){case 0:return 3;case 1:return 7;case 2:case 4:return 6;case 3:return 38;default:return 3;}
  }
  switch (req[0]) {
  case 'R':

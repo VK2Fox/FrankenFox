@@ -1,0 +1,128 @@
+{
+  "schema": 1,
+  "currentPublished": "v1.4 experimental",
+  "stages": [
+    {
+      "version": "1.5",
+      "title": "Core stability",
+      "items": [
+        [
+          "FF12/2 fail-closed expanded-bank transfer",
+          "engineering"
+        ],
+        [
+          "4,000 native channels and verified migrations",
+          "planned"
+        ],
+        [
+          "10,000 independent contacts and talkgroups with native indexing",
+          "planned"
+        ],
+        [
+          "APRS settings persistence, Australia defaults and readback",
+          "engineering"
+        ],
+        [
+          "FD6818 / FD6818B hardware compatibility and calibrated RF tests",
+          "planned"
+        ],
+        [
+          "Matching CPS, simulator and recovery regression",
+          "engineering"
+        ],
+        [
+          "Rebase latest compatible RadioFoundry / NXDN-P25 changes",
+          "planned"
+        ]
+      ]
+    },
+    {
+      "version": "1.6",
+      "title": "Signal tools",
+      "items": [
+        [
+          "POCSAG / FLEX receive-only decoders",
+          "planned"
+        ],
+        [
+          "Spectrum / waterfall / RSSI graph",
+          "planned"
+        ],
+        [
+          "Fox hunting, frequency and CTCSS/DCS detection",
+          "planned"
+        ],
+        [
+          "Airband and SSB receive evaluation",
+          "planned"
+        ]
+      ]
+    },
+    {
+      "version": "1.7",
+      "title": "Digital communications",
+      "items": [
+        [
+          "dPMR, YSF WIRES-X rooms, D-STAR and M17 destinations",
+          "planned"
+        ],
+        [
+          "DMR messaging and mode-specific settings",
+          "planned"
+        ],
+        [
+          "MMDVM hotspot mode and interoperability",
+          "planned"
+        ]
+      ]
+    },
+    {
+      "version": "1.8",
+      "title": "GPS and APRS",
+      "items": [
+        [
+          "APRS map, messaging and smart beaconing",
+          "planned"
+        ],
+        [
+          "GPS waypoint and track logs",
+          "planned"
+        ],
+        [
+          "Satellite passes and Doppler correction",
+          "planned"
+        ],
+        [
+          "Radiosonde receive evaluation",
+          "planned"
+        ]
+      ]
+    },
+    {
+      "version": "2.0",
+      "title": "HamHub-connected radio",
+      "items": [
+        [
+          "Australian repeater and talkgroup directories",
+          "planned"
+        ],
+        [
+          "4,000-channel offline planning workspace",
+          "engineering"
+        ],
+        [
+          "Location-based repeater selection and shared codeplug exchange",
+          "planned"
+        ],
+        [
+          "FrankenFox-Pi integration and unified firmware/device catalogue",
+          "planned"
+        ],
+        [
+          "Modern app navigation; independently validated stable and experimental channels",
+          "planned"
+        ]
+      ]
+    }
+  ]
+}
