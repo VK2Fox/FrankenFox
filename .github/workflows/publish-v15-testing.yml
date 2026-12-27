@@ -1,0 +1,62 @@
+name: Publish opt-in FrankenFox test releases
+on:
+  push:
+    branches: [testing/v1.5-rc1]
+    paths:
+      - '.github/workflows/publish-v15-testing.yml'
+      - 'tools/package_v15_testing.py'
+      - 'tools/v15-test-readme.md'
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: frankenfox-v15-rc1-release
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.ref == 'refs/heads/testing/v1.5-rc1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_SHA: 399fe8f68f32d3481fb47dc5fb4c3c78dd4bf484
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify exact completed source workflows
+        run: |
+          set -euo pipefail
+          for run in 52028476069 52028475971; do
+            gh run view "$run" --json headSha,status,conclusion --repo "$GITHUB_REPOSITORY" | python3 -c 'import json,sys,os; d=json.load(sys.stdin); assert d["headSha"]==os.environ["SOURCE_SHA"] and d["status"]=="completed" and d["conclusion"]=="success",d'
+          done
+          gh run download 52028476069 --name FrankenFox-v1.5-engineering-NOT-FOR-PUBLIC-FLASHING --dir incoming/firmware
+          gh run download 52028475971 --name FrankenFox-Web --dir incoming/web
+      - name: Validate provenance and generate local engineering test package
+        run: python3 tools/package_v15_testing.py --firmware incoming/firmware --web incoming/web/FrankenFox-Web.zip --out release/v1.5 --work release/work
+      - name: Host-only signal decoder test source
+        run: |
+          set -euo pipefail
+          cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined firmware/signals/pocsag.c tests/test_pocsag.c -o /tmp/pocsag
+          /tmp/pocsag
+          mkdir -p release/v1.6
+          tar -czf release/v1.6/FrankenFox-v1.6-host-alpha1-source.tar.gz firmware/signals/pocsag.c firmware/signals/pocsag.h tests/test_pocsag.c docs/v16-signal-foundations.md
+          printf '%s\n' 'HOST TEST ONLY — no radio firmware or hardware integration' 'Extract the source then run:' 'cc -std=c11 -Wall -Wextra -Werror firmware/signals/pocsag.c tests/test_pocsag.c -o pocsag-test && ./pocsag-test' 'Synthetic aligned-bit framing and parity tests. No RF demodulation, text decoding, UI, or FLEX.' > release/v1.6/TESTING.md
+          (cd release/v1.6 && sha256sum *.tar.gz TESTING.md > SHA256SUMS.txt)
+      - name: Publish immutable opt-in testing prereleases
+        run: |
+          set -euo pipefail
+          if gh release view v1.5-rc1 >/dev/null 2>&1; then
+            echo 'v1.5-rc1 already exists; refusing to overwrite'; exit 1
+          fi
+          if gh release view v1.6-host-alpha1 >/dev/null 2>&1; then
+            echo 'v1.6-host-alpha1 already exists; refusing to overwrite'; exit 1
+          fi
+          gh release create v1.5-rc1 release/v1.5/* --target "$SOURCE_SHA" --prerelease --latest=false --title "FrankenFox v1.5 RC1 — local bench testing only" --notes-file release/v1.5/TESTING.md
+          gh release create v1.6-host-alpha1 release/v1.6/* --target "$SOURCE_SHA" --prerelease --latest=false --title "FrankenFox v1.6 host alpha 1 — POCSAG tests, not firmware" --notes-file release/v1.6/TESTING.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opt-in-testing-release-packages
+          path: |
+            release/v1.5/
+            release/v1.6/
+          if-no-files-found: error
