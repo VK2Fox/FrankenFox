@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Prepare a local-only DM32 RC suite from exact successful CI artifacts."""
+"""Prepare a hardware-unverified DM32 release suite from exact successful CI artifacts."""
 import os, argparse, hashlib, json, pathlib, shutil, tarfile, zipfile
 
-TAG="v1.9-rc1"
+TAG="v1.9"
 SOURCE=os.environ["GITHUB_SHA"]
 WEB_SOURCE="ebefb5b94a770082dff88123ccb54f27ead325fa"
 WEB_ZIP_SHA="6f36acba645f19bb8839a805c43c0dd5a3cebfbdd8b3e10163926a27ed31ccd7"
@@ -71,12 +71,20 @@ def main():
     require(m["codec_included"] is False and m["hardware_tested"] is False and m["installable"] is False and m["bench_test_only"] is True,"invalid engineering flags")
     require(m.get("fox_hunt",{}).get("rx_only") is True and "FOX_HUNT" in m.get("signal_tools",[]) and m["fox_hunt"].get("history_samples")==60 and m["fox_hunt"].get("relative_reference") is True,"missing Fox Hunt provenance")
     require(m.get("spectrum",{}).get("bins")==21 and m["spectrum"]["rx_only"] is True, "missing spectrum provenance")
+    require(m.get("rotary_encoder",{}).get("protocol")==1,"rotary encoder provenance missing")
     require(m["ff12_protocol"]==2 and m["legacy_channels"]==1024 and m["legacy_contacts"]==1024 and m["contact_bank_capacity"]==10000 and m["talkgroup_bank_capacity"]==10000,"capacity or protocol mismatch")
     require(0<m["bytes"]<=901120 and (fw/IMAGE).stat().st_size==m["bytes"] and digest(fw/IMAGE)==m["sha256"],"application mismatch")
     require(all(f.get(k)=="y" for k in ("P25","NXDN","YSF","M17","DSTAR","APRS","GPS","RSSI_GRAPH","MONITOR_SCAN")),"missing expected features")
     out.mkdir(parents=True);work.mkdir(parents=True)
     require(digest(args.web)==WEB_ZIP_SHA,"v1.8 recovery suite mismatch")
     suite=extract_web(args.web,work/"local")
+    from v19_encoder_web import install
+    install(suite)
+    import subprocess
+    for name in ("engineering.js","pistar-vk2fox.js","ff12-transfer.js"):
+        path=suite/"engine/static/js/editor"/name
+        subprocess.run(["node","--input-type=module","--check"],input=path.read_bytes(),check=True)
+    subprocess.run(["node","tests/test_v19_encoder.mjs",str(suite/"engine/static/js/editor/ff12-transfer.js")],check=True)
     catalog=suite/"engine/firmware/releases.json"
     require(catalog.is_file() and (suite/"engine/flash/index.html").is_file() and (suite/"radio-ui.html").is_file(),"web suite missing entry points")
     transfer=suite/"engine/static/js/editor/ff12-transfer.js"
@@ -97,8 +105,19 @@ def main():
     write_json(sim_dir/"release.json",sm);make_sums(sim_dir)
     name="FrankenFox-DM32-"+TAG+".bin"
     shutil.copy2(fw/IMAGE,catalog.parent/name)
-    row={"tag":TAG,"stability":"LOCAL BENCH TEST ONLY — hardware unverified","description":"21-bin swept RSSI spectrum (250/500/1000 kHz), Fox Hunt (fixed frequency, live/peak RSSI, 60-sample history, relative reference, experimental LNA-off attenuation), Frequency Scan and RSSI Graph, FF12/2, AU APRS, 1024 legacy channels; back up and verify recovery before proceeding.","url":"https://github.com/VK2Fox/FrankenFox/releases/tag/"+TAG,"installable":True,"file":name,"bytes":m["bytes"],"sha256":m["sha256"],"source_commit":SOURCE,"contacts":1024}
-    write_json(catalog,{"releases":[row]+old["releases"]})
+    row={"tag":TAG,"stability":"EXPERIMENTAL — awaiting physical radio test","description":"Rotary encoder talkgroup selection (Channel/Auto/Talkgroup), 21-bin swept RSSI spectrum (250/500/1000 kHz), Fox Hunt (fixed frequency, live/peak RSSI, 60-sample history, relative reference, experimental LNA-off attenuation), Frequency Scan and RSSI Graph, FF12/2, AU APRS, 1024 legacy channels; back up and verify recovery before proceeding.","url":"https://github.com/VK2Fox/FrankenFox/releases/tag/"+TAG,"installable":True,"file":name,"bytes":m["bytes"],"sha256":m["sha256"],"source_commit":SOURCE,"contacts":1024}
+    # Move all earlier images to an archive directory, with integrity checked and
+    # a separate non-installable catalogue. Keep the v1.8 image untouched.
+    archive=catalog.parent/"archive";archive.mkdir()
+    archived=[]
+    for previous in old["releases"]:
+        if previous["tag"]==recovery["tag"]:continue
+        src=catalog.parent/previous["file"]
+        require(src.is_file() and digest(src)==previous["sha256"],"archive image mismatch: "+previous["tag"])
+        shutil.move(src,archive/src.name)
+        archived.append(dict(previous,installable=False,archived=True))
+    write_json(archive/"releases.json",{"releases":archived})
+    write_json(catalog,{"releases":[row,recovery],"archive":"archive/releases.json"})
     page=suite/"radio-ui.html"
     contents=page.read_text()
     import re
@@ -106,7 +125,7 @@ def main():
     require(n==1,"simulator page stamp missing")
     page.write_text(contents)
     # Prominent local test notice; no changes to shared HamHub deployment.
-    warning='<aside style="padding:12px;background:#422900;color:#fff">LOCAL ENGINEERING TEST: v1.9-rc1 is not hardware-validated. Use compatible DM-32UV hardware only, complete backups and verified recovery. No automatic write.</aside>'
+    warning='<aside style="padding:12px;background:#422900;color:#fff">EXPERIMENTAL: FrankenFox v1.9 is not hardware-validated. Use compatible DM-32UV hardware only, complete backups and verified recovery. No automatic write.</aside>'
     for target in (suite/"index.html",suite/"engine/flash/index.html"):
         html=target.read_text()
         html=re.sub(r'<aside style="padding:12px;background:#422900;color:#fff">LOCAL ENGINEERING TEST: v1\.8-rc1[^<]*</aside>',"",html,count=1)
@@ -115,18 +134,18 @@ def main():
     readme=pathlib.Path(__file__).with_name("v19-test-readme.md")
     shutil.copy2(readme,suite/"TESTING.md")
     shutil.copy2(pathlib.Path("tools/ff12_serial.py"),suite/"ff12_serial.py")
-    zip_dir(work/"local",out/"FrankenFox-v1.9-rc1-local-test-suite.zip")
+    zip_dir(work/"local",out/"FrankenFox-v1.9-live-suite.zip")
     # Direct public download has a deliberately non-canonical name, so the
     # existing public release catalogue cannot auto-select it for flashing.
-    shutil.copy2(fw/IMAGE,out/"FrankenFox-DM32-v1.9-rc1-bench.bin")
-    m.update(release_tag=TAG,firmware_file="FrankenFox-DM32-v1.9-rc1-bench.bin",engineering_source_run=int(os.environ["GITHUB_RUN_ID"]),web_source_run=52049625857,web_source_commit=WEB_SOURCE)
+    shutil.copy2(fw/IMAGE,out/"FrankenFox-DM32-v1.9.bin")
+    m.update(release_tag=TAG,installable=True,bench_test_only=False,hardware_tested=False,firmware_file="FrankenFox-DM32-v1.9.bin",engineering_source_run=int(os.environ["GITHUB_RUN_ID"]),web_source_run=52049625857,web_source_commit=WEB_SOURCE)
     write_json(out/"manifest.json",m)
     for n in ("resolved-features.json","prepared-source.tar.gz","DONOR-GPL-3.0.txt","RADIOFOUNDRY-LICENSE.txt"):shutil.copy2(fw/n,out/n)
-    with tarfile.open(out/"dm32-vk-ui-v1.9-rc1.tar.gz","w:gz") as t:
+    with tarfile.open(out/"dm32-vk-ui-v1.9.tar.gz","w:gz") as t:
         for p in sorted(sim_dir.iterdir()):t.add(p,arcname=p.name)
     shutil.copy2(readme,out/"TESTING.md")
     shutil.copy2("tools/ff12_serial.py",out/"ff12_serial.py")
     make_sums(out)
-    print("Packaged exact CI build and engineering test-only loader; public manifest remains installable=false")
+    print("Packaged exact CI build, hardware-unverified v1.9 and hash-pinned v1.8 rollback")
 if __name__=="__main__":main()
 

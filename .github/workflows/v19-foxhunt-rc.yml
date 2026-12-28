@@ -1,4 +1,4 @@
-name: FrankenFox v1.9 Swept RSSI Spectrum RC
+name: FrankenFox v1.9 native firmware and simulator
 on:
   push:
     branches: [development/v2]
@@ -9,6 +9,9 @@ on:
       - 'tools/v19-test-readme.md'
       - 'tools/prepare_v19_spectrum.py'
       - 'firmware/signals/v19-spectrum.patch'
+      - 'firmware/signals/v19-encoder.patch'
+      - 'tools/v19_encoder_web.py'
+      - 'tests/test_v19_encoder.mjs'
   workflow_dispatch:
 permissions:
   contents: write
@@ -56,15 +59,16 @@ jobs:
           set -euo pipefail
           gh release download v1.8-rc1 --pattern FrankenFox-v1.8-rc1-local-test-suite.zip --dir incoming/web
           echo "6f36acba645f19bb8839a805c43c0dd5a3cebfbdd8b3e10163926a27ed31ccd7  incoming/web/FrankenFox-v1.8-rc1-local-test-suite.zip" | sha256sum -c
-      - name: Assemble test-only suite
+      - name: Assemble verified experimental live suite
         run: python3 tools/package_v19_testing.py --firmware build/v19-engineering --web incoming/web/FrankenFox-v1.8-rc1-local-test-suite.zip --out release/v1.9 --work release/work
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
-          name: FrankenFox-v1.9-rc1-bench
+          name: FrankenFox-v1.9
           path: release/v1.9/
           if-no-files-found: error
-      - name: Publish opt-in engineering prerelease
+      - name: Publish hardware-test prerelease
         run: |
           set -euo pipefail
-          if gh release view v1.9-rc1 >/dev/null 2>&1; then echo 'v1.9-rc1 exists; refusing to overwrite'; exit 1; fi
-          gh release create v1.9-rc1 release/v1.9/* --target "$GITHUB_SHA" --prerelease --latest=false --title "FrankenFox v1.9 RC1 — Swept RSSI spectrum bench testing" --notes-file release/v1.9/TESTING.md
+          if gh release view v1.9 >/dev/null 2>&1; then echo 'v1.9 exists; refusing to overwrite'; exit 1; fi
+          gh release create v1.9 release/v1.9/* --target "$GITHUB_SHA" --prerelease --latest=false --title "FrankenFox v1.9 — rotary talkgroups and swept RSSI (hardware test)" --notes-file release/v1.9/TESTING.md

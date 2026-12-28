@@ -20,10 +20,15 @@ t.write_text(s)
 
 from prepare_v19_spectrum import apply
 apply(tree)
+run("patch","--batch","--forward","--fuzz=0","-p1","-i",ROOT/"firmware/signals/v19-encoder.patch",cwd=tree)
 # Build host regressions on the patched corresponding source before compiling the radio.
-run("make","-C",tree/"tests/host","-j2","uiSignalToolsTest","radioListenBandsTestMonitor")
+run("make","-C",tree/"tests/host","-j2","uiSignalToolsTest","radioListenBandsTestMonitor","cpsTest")
 run("./uiSignalToolsTest",cwd=tree/"tests/host")
 run("./radioListenBandsTestMonitor",cwd=tree/"tests/host")
+run("./cpsTest",cwd=tree/"tests/host")
+(tree/"build").mkdir(exist_ok=True)
+run("cc","-std=c11","-Wall","-Wextra","-Werror","-Icore","-Ihal","tests/host/ffEncoderBankTest.c","-o","build/ffEncoderBankTest",cwd=tree)
+run("./build/ffEncoderBankTest",cwd=tree)
 
 flags=["CONFIG_"+x+"=y" for x in ("P25","P25_TRUNK","NXDN","YSF","M17","DSTAR","APRS","APRS_AFSK","APRS_DMR","APRS_RX","APRS_IGATE","GPS","MDC1200","RSSI_GRAPH","MONITOR_SCAN")]
 flags+=["CONFIG_"+x+"=n" for x in ("NET_HTTP","SFR","SATELLITE_TLE","CW","AIR_RAW")]
@@ -40,9 +45,9 @@ if not 0<len(data)<=901120:raise RuntimeError("Invalid application size")
 name="FrankenFox-DM32-v1.9-engineering.bin"
 (out/name).write_bytes(data)
 (out/"resolved-features.json").write_text(json.dumps(features,indent=2))
-(out/"manifest.json").write_text(json.dumps({"version":"v1.9-engineering","board":"dm32","source_commit":os.environ.get("GITHUB_SHA"),"sha256":hashlib.sha256(data).hexdigest(),"bytes":len(data),"codec_included":False,"hardware_tested":False,"installable":False,"release_eligible":False,"bench_test_only":True,"default_aprs_region":"AU","n2ugs_map_integrated":False,"signal_tools":["RSSI_GRAPH","MONITOR_SCAN","FOX_HUNT","FOX_HUNT_HISTORY","FOX_HUNT_REFERENCE","RSSI_SPECTRUM_SWEEP"],"fox_hunt":{"rx_only":True,"rated_vhf_uhf_only":True,"attenuation":"experimental-lna-off-uncalibrated","history_samples":60,"nominal_sample_ms":100,"relative_reference":True},"spectrum":{"bins":21,"spans_hz":[250000,500000,1000000],"rx_only":True,"calibrated":False},"pocsag_rf_integrated":False,"ff12_protocol":2,"legacy_channels":1024,"legacy_contacts":1024,"contact_bank_capacity":10000,"talkgroup_bank_capacity":10000},indent=2))
+(out/"manifest.json").write_text(json.dumps({"version":"v1.9-engineering","board":"dm32","source_commit":os.environ.get("GITHUB_SHA"),"sha256":hashlib.sha256(data).hexdigest(),"bytes":len(data),"codec_included":False,"hardware_tested":False,"installable":False,"release_eligible":False,"bench_test_only":True,"default_aprs_region":"AU","n2ugs_map_integrated":False,"signal_tools":["RSSI_GRAPH","MONITOR_SCAN","FOX_HUNT","FOX_HUNT_HISTORY","FOX_HUNT_REFERENCE","RSSI_SPECTRUM_SWEEP"],"fox_hunt":{"rx_only":True,"rated_vhf_uhf_only":True,"attenuation":"experimental-lna-off-uncalibrated","history_samples":60,"nominal_sample_ms":100,"relative_reference":True},"spectrum":{"bins":21,"spans_hz":[250000,500000,1000000],"rx_only":True,"calibrated":False},"rotary_encoder":{"protocol":1,"default":"channel","modes":["channel","auto","talkgroup"],"supported":["DMR","NXDN","P25"],"memory_conventional_only":True},"pocsag_rf_integrated":False,"ff12_protocol":2,"legacy_channels":1024,"legacy_contacts":1024,"contact_bank_capacity":10000,"talkgroup_bank_capacity":10000},indent=2))
 shutil.copy2(tree/"LICENSE",out/"RADIOFOUNDRY-LICENSE.txt")
 shutil.copy2(ROOT/"upstream/dm32-nxdn-p25/LICENSE",out/"DONOR-GPL-3.0.txt")
 run("git","-C",tree,"diff","--check")
-run("tar","--exclude=.git","--exclude=build","--exclude=tests/host/uiSignalToolsTest","--exclude=tests/host/radioListenBandsTestMonitor","--exclude=tests/host/out","-czf",out/"prepared-source.tar.gz","-C",tree,".")
+run("tar","--exclude=.git","--exclude=build","--exclude=tests/host/cpsTest","--exclude=tests/host/uiSignalToolsTest","--exclude=tests/host/radioListenBandsTestMonitor","--exclude=tests/host/out","-czf",out/"prepared-source.tar.gz","-C",tree,".")
 
