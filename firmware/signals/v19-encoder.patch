@@ -1,0 +1,621 @@
+diff --git a/core/codeplug/banks_v12.h b/core/codeplug/banks_v12.h
+index 6f0d54e..88aec43 100644
+--- a/core/codeplug/banks_v12.h
++++ b/core/codeplug/banks_v12.h
+@@ -52,6 +52,28 @@ static inline ff12_status ff12_inspect(const ff12_io *io,ff12_bank bank,uint32_t
+ static inline bool ff12_get(const ff12_io *io,ff12_bank bank,uint32_t slot,uint8_t r[32]){
+  return ff12_inspect(io,bank,slot,r)==FF12_PRESENT;
+ }
++/* Bounded directional search. Read eight adjacent records per SPI operation; skip
++ * invalid/CRC-failed and other-mode records. No writes and no heap. Anchor 0
++ * starts at the first/last slot. A nonzero ID searches for that ID instead. */
++static inline bool ff12_tg_search(const ff12_io *io,unsigned mode,uint16_t anchor,int dir,
++                                 uint32_t id,uint16_t *slot,uint8_t raw[32]){
++ if(mode<1||mode>3||anchor>FF12_CAP||!dir||!slot||!raw||!ff12_ready(io))return false;
++ uint8_t block[256];uint32_t loaded=FF12_CAP,off;
++ uint32_t i=anchor?anchor-1u:(dir>0?FF12_CAP-1u:0u);
++ for(unsigned n=0;n<FF12_CAP;n++){
++  i=dir>0?(i+1u==FF12_CAP?0u:i+1u):(i==0?FF12_CAP-1u:i-1u);
++  uint32_t base=i&~7u;
++  if(base!=loaded){
++   if(!ff12_offset(FF12_TG,base+1,&off)||!io->read(io->ctx,off,block,sizeof block))return false;
++   loaded=base;
++  }
++  const uint8_t *r=block+(i-base)*32u;
++  if(r[20]==mode&&(!id||ff12_num(r+16)==id)&&ff12_valid(FF12_TG,r)&&ff12_num(r+28)==ff12_crc(r,28)){
++   *slot=(uint16_t)(i+1);memcpy(raw,r,32);return true;
++  }
++ }
++ return false;
++}
+ /* Only vacant records; caller must provide journaled, bounded writes and lock. */
+ static inline bool ff12_add(const ff12_io *io,ff12_bank bank,uint32_t slot,const uint8_t r[28]){
+  uint32_t a;uint8_t b[32],check[32];
+diff --git a/core/codeplug/codeplug.c b/core/codeplug/codeplug.c
+index 489ff1e..ae4eb16 100644
+--- a/core/codeplug/codeplug.c
++++ b/core/codeplug/codeplug.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 FrankenFox contributors (rotary talkgroup selection)
+ // Codeplug: an open-firmware codeplug in the board's data flash (docs/spec/open-firmware-cps.md 7,
+ // docs/spec/hardware-dm1701.md 13.2), or a small built-in set of simplex FM channels when there is none.
+ // Records are read from flash on demand; RAM holds only an in-use bitmap of the channels and the used zone slots.
+@@ -226,6 +227,13 @@ unsigned codeplug_ff12_page(unsigned mode,uint16_t start,uint16_t *slots,unsigne
+  }
+  storage_unlock();return count;
+ }
++bool codeplug_ff12_search(unsigned mode,uint16_t anchor,int dir,uint32_t id,uint16_t *slot,uint8_t raw[32])
++{
++ storage_lock();
++ bool ok=ff12_tg_search(&ff12_device,mode,anchor,dir,id,slot,raw);
++ storage_unlock();
++ return ok;
++}
+ bool codeplug_ff12_add(unsigned bank,uint16_t slot,const uint8_t raw[28])
+ {
+  if(bank>1)return false;
+diff --git a/core/codeplug/codeplug.h b/core/codeplug/codeplug.h
+index c131781..3d0a39b 100644
+--- a/core/codeplug/codeplug.h
++++ b/core/codeplug/codeplug.h
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 FrankenFox contributors (rotary talkgroup selection)
+ // The codeplug as the core sees it: channels, zones, contacts and RX group lists, whatever format is stored
+ // underneath. This is the editing model the UI and the CPS share (docs/spec/codeplug-native.md 2).
+ // Today it is stored in the open-firmware layout (docs/spec/open-firmware-cps.md 7), read on demand and written through
+@@ -310,6 +311,7 @@ bool codeplug_dmr_settings(codeplug_dmr_settings_t *out);
+ #endif
+ 
+ unsigned codeplug_ff12_page(unsigned mode,uint16_t start,uint16_t *slots,unsigned cap);
++bool codeplug_ff12_search(unsigned mode,uint16_t anchor,int dir,uint32_t id,uint16_t *slot,uint8_t raw[32]);
+ bool codeplug_ff12_ready(void);
+ bool codeplug_ff12_init(void);
+ unsigned codeplug_ff12_inspect(unsigned bank,uint16_t slot,uint8_t raw[32]);
+diff --git a/core/cps/cps_openfw.c b/core/cps/cps_openfw.c
+index 4cab047..74f85b3 100644
+--- a/core/cps/cps_openfw.c
++++ b/core/cps/cps_openfw.c
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: MIT Copyright (c) 2026 The RadioFoundry Authors The open-firmware CPS protocol engine
++// Copyright (c) 2026 FrankenFox contributors (rotary talkgroup selection)
+ // (cps_openfw.h). Requests are assembled from the byte stream: the host link sees no USB packet boundaries, so a
+ // request ends when its header says it is complete (R, W/X, most C commands), or after CPS_GAP_MS of quiet for the rest
+ // (C 2 text without a NUL, D, unknown bytes). A request still short of its header's length waits CPS_STALL_MS, so a
+@@ -9,6 +10,7 @@
+ #include "codeplug/codeplug.h"
+ #include "codeplug/codeplug_kv.h"
+ #include "settings/settings.h"
++#include "hal_time.h"
+ #include "settings/settings_pin.h"
+ #include "storage/storage.h"
+ 
+@@ -540,12 +542,30 @@ static void ff12_command(size_t n)
+  }
+  send(out,sizeof out);
+ }
++/* D F5: read/write rotary preference; 6 bytes, version 1. */
++static void ff_encoder_command(size_t n)
++{
++ uint8_t out[6]={'D',0xF5,n>2?req[2]:0,0,1,0};
++ if(out[2]==0&&n==3)out[3]=1;
++ else if(out[2]==1&&n==4&&programming&&sector==NULL&&req[3]<=SETTINGS_FF_ENCODER_TG){
++  settings_t *st=settings_begin();
++  settings_set_ff_encoder(st,req[3]);
++  settings_end(hal_millis());
++  out[3]=settings_flush();
++ }
++ settings_t st;settings_read(&st);out[5]=settings_ff_encoder(&st);
++ send(out,sizeof out);
++}
+ static int needed(void)
+ {
+ 	if (req_len == 0) {
+ 		return 0;
+ 	}
+-	if(req[0]=='D' && req_len>=2 && req[1]==0xF4){
++	if(req[0]=='D' && req_len>=2 && req[1]==0xF5){
++  if(req_len<3)return 0;
++  return req[2]==1?4:3;
++ }
++ if(req[0]=='D' && req_len>=2 && req[1]==0xF4){
+   if(req_len<3)return 0;
+   switch(req[2]){case 0:return 3;case 1:return 7;case 2:case 4:return 6;case 3:return 38;default:return 3;}
+  }
+@@ -621,6 +641,7 @@ static void handle(size_t n)
+ 		break;
+ 	case 'D': {
+   if(n>=2&&req[1]==0xF4){ff12_command(n);break;}
++  if(n>=2&&req[1]==0xF5){ff_encoder_command(n);break;}
+ 		uint8_t r[3] = { 'D', n > 1 ? req[1] : 0, 0 };	// "failed": no data service on this radio yet
+ 		send(r, sizeof(r));
+ 		break;
+diff --git a/core/settings/settings.h b/core/settings/settings.h
+index de5cf64..6da3c26 100644
+--- a/core/settings/settings.h
++++ b/core/settings/settings.h
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
+ // Copyright (c) 2026 lyra XE1POC (changes)
++// Copyright (c) 2026 FrankenFox contributors (rotary talkgroup selection)
+ // The radio's own settings, kept across power cycles (docs/spec/settings-store.md): where the radio was (zone,
+ // channel, VFO), the VFO's settings and the user's preferences. Stored as versioned records appended to a ring of
+ // flash sectors (board.flash->map settings area): a record is valid only once its commit word is programmed, so a
+@@ -285,6 +286,23 @@ typedef struct {
+ #define SETTINGS_HOME_NO_ZONE		0x01u
+ #define SETTINGS_HOME_COMPACT_DUAL	0x02u
+ #define SETTINGS_HOME_NO_SCAN_NUMBER	0x04u
++// Reuse previously zero-filled bits; no settings format/size change.
++#define SETTINGS_FF_ENCODER_MASK      0x30u
++#define SETTINGS_FF_ENCODER_SHIFT     4u
++#define SETTINGS_FF_ENCODER_CHANNEL   0u
++#define SETTINGS_FF_ENCODER_AUTO      1u
++#define SETTINGS_FF_ENCODER_TG        2u
++static inline uint8_t settings_ff_encoder(const settings_t *s)
++{
++ uint8_t v=(s->home_flags & SETTINGS_FF_ENCODER_MASK)>>SETTINGS_FF_ENCODER_SHIFT;
++ return v<=SETTINGS_FF_ENCODER_TG?v:SETTINGS_FF_ENCODER_CHANNEL;
++}
++static inline bool settings_set_ff_encoder(settings_t *s, unsigned v)
++{
++ if(v>SETTINGS_FF_ENCODER_TG)return false;
++ s->home_flags=(uint8_t)((s->home_flags & ~SETTINGS_FF_ENCODER_MASK)|(v<<SETTINGS_FF_ENCODER_SHIFT));
++ return true;
++}
+ #define SETTINGS_HOME_ORANGE_THEME	0x08u	// fifth theme; the original theme byte also holds crash-contact bits
+ #define SETTINGS_THEME_BLACK_ORANGE	4u
+ #define SETTINGS_PAGE_BYTES	236u
+diff --git a/core/ui/ui_app.c b/core/ui/ui_app.c
+index b05cda6..39fa854 100644
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
+ // Copyright (c) 2026 lyra XE1POC (changes)
++// Copyright (c) 2026 FrankenFox contributors (rotary talkgroup selection)
+ // The UI's behavior (docs/ux/information-architecture.md, docs/spec/ui.md): the navigation stack, the keys with
+ // one meaning everywhere (P3), Home, quick settings, banners and interruptions, key lock, Recent. No RTOS: ui.c
+ // runs it in the UI task and the host simulator runs it on a PC.
+@@ -1215,8 +1216,20 @@ bool ui_home_key(const input_event_t *ev)
+ 		if (ui_st.entry)
+ 			entry_cancel();
+ 		// Settings > Keys > Up/Down on Home: the channel (default), the zone, or the talk target (DMR channels). The
+-		// arrow keys only: the channel knob always steps the channel, so the two can do different jobs (#25)
++		// arrow keys remain independent of the rotary selector.
+ 		bool arrows = ev->action != ACT_ENC_STEP;
++#if CONFIG_DMR
++        if(!arrows){
++            int mode=ui_svc_setting_get(UI_SET_FF_ENCODER);
++            if(mode==1||mode==2){
++                // Never change a target during PTT, scanning or hotspot operation.
++                if(ptt_held||view->state==RS_TX||view->state==RS_TX_DENIED||view->scan||view->hotspot)
++                    return true;
++                if(ui_ff_encoder_step(nav_dir(ev),steps(ev),mode==2))
++                    return true;
++            }
++        }
++#endif
+ 		if (arrows && !view->vfo && ui_st.updown == 1) {
+ 			zone_step(nav_dir(ev));
+ 			return true;
+diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
+index 1a681bf..1192e3c 100644
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
+ // Copyright (c) 2026 lyra XE1POC (changes)
++// Copyright (c) 2026 FrankenFox contributors (rotary talkgroup selection)
+ // The list screens and the screen table (information-architecture.md 4, 6, 8): the Hub with its six destinations,
+ // actions on a station, Contacts, Messages, Recent, Channels, Tools, Settings grouped by intent, the talk target
+ // picker, information pages and the one confirmation (factory reset, P7).
+@@ -9214,6 +9215,11 @@ static const tr_id_t n_keyfn_hold[] = { TRN(VALUE_DEFAULT, "Default"), TRN(KEYFN
+ 					    TRN(KEYFN_VALUE_MONITOR_TOGGLE, "Monitor toggle"),
+ };
+ #endif
++#if CONFIG_DMR
++static const int16_t v_ff_encoder[] = {0,1,2};
++static const tr_id_t n_ff_encoder[] = {TRN(SET_VALUE_UPDOWN_CHANNEL,"Channel"), TRN(VALUE_AUTO,"Auto"),
++    TRN(CONTACT_VALUE_TALKGROUP,"Talkgroup")};
++#endif
+ static const int16_t v_updown[] = { 0, 1, 2 };
+ static const tr_id_t n_updown[] = { TRN(SET_VALUE_UPDOWN_CHANNEL, "Channel"), TRN(WORD_ZONE, "Zone"),
+ 	TRN(KEYFN_VALUE_TALK_TARGET, "Talk target") };
+@@ -9566,6 +9572,9 @@ static const set_item_t s_keys[] = {
+ 	NUMBER(TRN(SET_LABEL_LONG_PRESS_TIME, "Long press time"), NULL, UI_SET_LONG_PRESS_MS, 400, 1200, 100, " ms"),
+ 	NUMBER(TRN(SET_LABEL_KEY_REPEAT, "Key repeat"), NULL, UI_SET_REPEAT_MS, 60, 300, 20, " ms"),
+ 	LIST(TRN(SET_LABEL_UP_DOWN_ON_HOME, "Up/Down on Home"), NULL, UI_SET_UPDOWN_HOME, v_updown, n_updown),
++#if CONFIG_DMR
++    LIST(TRN(SET_LABEL_FF_ENCODER,"Rotary encoder"), NULL, UI_SET_FF_ENCODER, v_ff_encoder, n_ff_encoder),
++#endif
+ #if CONFIG_KEY_ASSIGN
+ #define KEY_ROWS(r) \
+ 	LIST(TR_NONE, "button programmable", UI_SET_KEY_FIRST + 2 * (r), v_keyfn_press, n_keyfn_press), \
+@@ -10624,9 +10633,9 @@ static uint16_t ff_fav[3][FF_SHORT],ff_recent[3][FF_SHORT];
+ static unsigned ff_mode(void)
+ {
+  switch(ui_view()->ch.mode){
+- case RADIO_MODE_DMR:return 1;
++ case RADIO_MODE_DMR:return ui_view()->ch.kind==CODEPLUG_KIND_DMR_TRUNK?0:1;
+ #if CONFIG_NXDN
+- case RADIO_MODE_NXDN:return 2;
++ case RADIO_MODE_NXDN:return (!ui_view()->vfo && ui_view()->nxdn.trunk!=RADIO_NXDN_TRUNK_OFF)?0:2;
+ #endif
+ #if CONFIG_P25
+  case RADIO_MODE_P25:return ui_view()->ch.kind==CODEPLUG_KIND_P25_TRUNK?0:3;
+@@ -10670,6 +10679,55 @@ static void ff_remember(uint16_t *list,uint16_t slot)
+  if(i==FF_SHORT)i--;
+  while(i){list[i]=list[i-1];i--;}list[0]=slot;
+ }
++#if CONFIG_DMR
++/* Home-only rotary selector. Anchor at the actual active group, not a channel
++ * number or the contact bank. Select the final detent and do not write codeplug. */
++bool ui_ff_encoder_step(int dir,int count,bool strict)
++{
++ const radio_view_t *v=ui_view();
++ unsigned mode=ff_mode();
++ uint32_t current=0;
++ static uint16_t last_slot;
++ static char toast[40];
++ uint16_t slot=0;uint8_t raw[32];uint32_t id;
++ if(!mode||v->vfo){
++  if(strict)ui_toast(TR(FF_ENCODER_UNAVAILABLE,"Talkgroups unavailable"));
++  return strict;
++ }
++ if(mode==1&&!v->dmr.target_private)current=v->dmr.target_id;
++#if CONFIG_NXDN
++ if(mode==2&&!(v->nxdn.flags&RADIO_NXDN_TALK_UNIT))current=v->nxdn.talk;
++#endif
++#if CONFIG_P25
++ if(mode==3&&!(v->p25.flags&RADIO_P25_TALK_UNIT))current=v->p25.talk;
++#endif
++ if(current){
++  if(last_slot&&codeplug_ff12_get(1,last_slot,raw)&&raw[20]==mode&&
++     ((uint32_t)raw[16]|(uint32_t)raw[17]<<8|(uint32_t)raw[18]<<16|(uint32_t)raw[19]<<24)==current)slot=last_slot;
++  else codeplug_ff12_search(mode,0,1,current,&slot,raw);
++ }
++ for(int n=0;n<count;n++){
++  uint16_t next;
++  if(!codeplug_ff12_search(mode,slot,dir,0,&next,raw)){
++   if(strict)ui_toast(TR(FF_ENCODER_EMPTY,"No talkgroups"));
++   return strict;
++  }
++  if(next==slot)break; // Single valid record: further detents cannot move.
++  slot=next;
++ }
++ id=(uint32_t)raw[16]|(uint32_t)raw[17]<<8|(uint32_t)raw[18]<<16|(uint32_t)raw[19]<<24;
++ bool ok=mode==1?ui_svc_talk_to(id,false,UI_TALK_TEMPORARY):false;
++#if CONFIG_P25 || CONFIG_NXDN
++ if(mode!=1)ok=ui_svc_air_target(id);
++#endif
++ if(!ok){ui_toast(TR(FF_ENCODER_UNAVAILABLE,"Talkgroups unavailable"));return true;}
++ last_slot=slot;ff_remember(ff_recent[mode-1],slot);
++ char name[17];memcpy(name,raw,16);name[16]=0;
++ sbuf_t b;sb_init(&b,toast,sizeof toast);sb_str(&b,name);sb_str(&b," TG ");sb_u32(&b,id,1);
++ ui_toast(toast);
++ return true;
++}
++#endif
+ static void ff_select(uint16_t i,bool hold)
+ {
+  if(!ff_active||ff_mode()!=ff_active){ui_pop();return;}
+diff --git a/core/ui/ui_nav.h b/core/ui/ui_nav.h
+index 410c63d..5165526 100644
+--- a/core/ui/ui_nav.h
++++ b/core/ui/ui_nav.h
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
+ // Copyright (c) 2026 lyra XE1POC (changes)
++// Copyright (c) 2026 FrankenFox contributors (rotary talkgroup selection)
+ // Inside the UI: the navigation stack, the screen table and the helpers the screens share (ui_app.c, ui_menus.c,
+ // ui_find.c). Not for other packages.
+ #ifndef UI_NAV_H
+@@ -285,6 +286,9 @@ void ui_diag_draw(void);
+ bool ui_diag_key(const input_event_t *ev);
+ void ui_home_draw(void);
+ bool ui_home_key(const input_event_t *ev);
++#if CONFIG_DMR
++bool ui_ff_encoder_step(int dir,int count,bool strict);
++#endif
+ void ui_quick_draw(void);
+ bool ui_quick_key(const input_event_t *ev);
+ void ui_quick_enter(void);
+diff --git a/core/ui/ui_svc.h b/core/ui/ui_svc.h
+index 04d6987..837ca17 100644
+--- a/core/ui/ui_svc.h
++++ b/core/ui/ui_svc.h
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
+ // Copyright (c) 2026 lyra XE1POC (changes)
++// Copyright (c) 2026 FrankenFox contributors (rotary talkgroup selection)
+ // What the UI needs from packages it doesn't own, as thin calls. ui_svc_stub.c defines every one weakly with a
+ // harmless "not in this build" behavior, so the UI builds and runs alone; the owning package defines the real one
+ // (a strong definition replaces the weak one at link time). docs/spec/ui.md lists who owns what.
+@@ -475,6 +476,7 @@ typedef enum {
+ 	// position comes from (position_pref_t), the fixed position in 1e-7 degree (both 0 = not set), our position
+ 	// sent in DMR voice calls 0 / 1 (ETSI GPS Info, CONFIG_DMR_GPS)
+ 	UI_SET_POS_SOURCE, UI_SET_POS_FIXED_LAT, UI_SET_POS_FIXED_LON, UI_SET_POS_DMR_CALLS,
++	UI_SET_FF_ENCODER, // 0 channel, 1 auto, 2 talkgroup (FF12)
+ 	UI_SET_RAM_COUNT,	// the ids up to here have a slot in ui_svc_ram_get/set's table; those after live elsewhere only
+ 	// Home's talk line: the talkgroup's name first, 1 on (Settings > Display; updown_home bit 7, ui_svc_storage.c)
+ 	UI_SET_LABEL_FIRST = UI_SET_RAM_COUNT,
+diff --git a/core/ui/ui_svc_storage.c b/core/ui/ui_svc_storage.c
+index 2db1d81..5aa3019 100644
+--- a/core/ui/ui_svc_storage.c
++++ b/core/ui/ui_svc_storage.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
+ // Copyright (c) 2026 lyra XE1POC (changes)
++// Copyright (c) 2026 FrankenFox contributors (rotary talkgroup selection)
+ // The ui_svc.h calls storage-cps answers (docs/spec/settings-store.md, core/codeplug editing):
+ //   - settings: each UI setting is read from where it is kept across power cycles. The radio core's own settings
+ //     (key tones, tone volume, TX timeout, backlight time, battery saver) from radio_get_settings, which the radio
+@@ -349,6 +350,9 @@ int32_t ui_svc_setting_get(uint8_t id)
+ 	case UI_SET_STRIP:
+ 		settings_read(&st);
+ 		return (st.accent & SETTINGS_ACCENT_PLAIN) == 0;
++	case UI_SET_FF_ENCODER:
++		settings_read(&st);
++		return settings_ff_encoder(&st);
+ 	case UI_SET_UPDOWN_HOME:
+ 		settings_read(&st);
+ 		return settings_updown_home(&st);
+@@ -620,6 +624,12 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
+ 		st->home_text_color = (uint8_t)clamp16(value, 0, UI_ACCENT_COUNT - 1);
+ 		settings_end(hal_millis());
+ 		return true;
++	case UI_SET_FF_ENCODER:
++        if(value<0||value>SETTINGS_FF_ENCODER_TG)return false;
++        st=settings_begin();
++        settings_set_ff_encoder(st,(unsigned)value);
++        settings_end(hal_millis());
++        return true;
+ 	case UI_SET_THEME:
+ 	case UI_SET_ACCENT:
+ 	case UI_SET_STRIP:
+diff --git a/core/ui/ui_svc_stub.c b/core/ui/ui_svc_stub.c
+index 2265c6e..0773df2 100644
+--- a/core/ui/ui_svc_stub.c
++++ b/core/ui/ui_svc_stub.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
+ // Copyright (c) 2026 lyra XE1POC (changes)
++// Copyright (c) 2026 FrankenFox contributors (rotary talkgroup selection)
+ // Weak stand-ins for everything in ui_svc.h that another package owns. Each reports "not available", except the
+ // settings store, which keeps values in RAM so the Settings screens work before storage-cps lands. A package that
+ // owns one of these defines it without the weak attribute and the linker takes that one.
+@@ -279,3 +280,17 @@ WEAK bool codeplug_ff12_get(unsigned bank,uint16_t slot,uint8_t raw[32])
+  for(unsigned k=0;k<4;k++)raw[16+k]=(uint8_t)(ff12_mock[i].id>>(8*k));
+  raw[20]=(uint8_t)ff12_mock[i].mode;return true;
+ }
++
++WEAK bool codeplug_ff12_search(unsigned mode,uint16_t anchor,int dir,uint32_t id,uint16_t *slot,uint8_t raw[32])
++{
++ unsigned cap=sizeof ff12_mock/sizeof ff12_mock[0];
++ if(anchor>cap||!dir||!slot||!raw)return false;
++ unsigned i=anchor?(unsigned)anchor-1u:(dir>0?cap-1:0);
++ for(unsigned n=0;n<cap;n++){
++  i=dir>0?(i+1)%cap:(i?i-1:cap-1);
++  if(ff12_mock[i].mode==mode&&(!id||ff12_mock[i].id==id)){
++   *slot=i+1;return codeplug_ff12_get(1,*slot,raw);
++  }
++ }
++ return false;
++}
+diff --git a/docs/spec/ui.md b/docs/spec/ui.md
+index bd18594..65e1bfa 100644
+--- a/docs/spec/ui.md
++++ b/docs/spec/ui.md
+@@ -429,7 +429,7 @@ The same on every screen (information-architecture.md, key maps 7.1 to 7.5):
+ 
+ Radios without some keys fall back as the key maps say (few-key map F in the tests). Up / Down on Home change the
+ channel (Settings > Keys > Up/Down on Home: or the zone, or on a DMR channel the talk target, stepping through the
+-channel's contact and its listen list; the arrow keys only: the channel knob, ENC_STEP, always steps the channel or the
++channel's contact and its listen list; the arrow keys only: the channel knob, ENC_STEP, normally steps the channel or the
+ VFO frequency, #25), USER_1 / USER_4 the zone, USER_3 the power, long USER_3 speaks the status (a
+ toast until voice prompts exist).
+ 
+@@ -792,3 +792,12 @@ checksums. Objects, items and third-party positions are excluded. A checked no-f
+ sentence invalidates that source's received position; malformed or incomplete data is ignored. This path shares
+ position parsing code with APRS without requiring the APRS service, and does not inject packets into an RF or
+ Internet forwarding path. The UI and its service are omitted when `CONFIG_DSTAR` is off.
++
++### FrankenFox rotary talkgroup selection
++
++Home-only encoder preference (Channel=0, Auto=1, Talkgroup=2) uses unused settings home_flags bits 4–5.
++FF12 talkgroup slots are filtered by active conventional mode, validity and CRC. The selector anchors at the
++active TG, wraps both directions, and uses the existing temporary destination service (no codeplug writes).
++Auto falls back to normal channel/VFO navigation; strict mode consumes unsupported/empty steps. The existing
++PTT, scan, hotspot, dual-watch and lock paths take priority. CPS D F5 0 reads and D F5 1 value writes (programming
++session, no staged sector); response D F5 op success version=1 value. A successful write is flushed.
+diff --git a/docs/user/05-keys-and-navigation.md b/docs/user/05-keys-and-navigation.md
+index 940c0e8..3227ecf 100644
+--- a/docs/user/05-keys-and-navigation.md
++++ b/docs/user/05-keys-and-navigation.md
+@@ -32,7 +32,7 @@ a key the radio doesn't have.
+ |---|---|---|
+ | **OK** | Home: open the hub. Lists: open or choose | Save or make permanent |
+ | **Back** | Back one level. Home: undo one temporary change | Home |
+-| **Up**, **Down** | Move the focus. Home: next or previous channel (VFO: frequency step), or zone or talk target with **Settings > Keys > Up/Down on Home** (the channel knob stays on the channel). Editors: change the value | Repeats |
++| **Up**, **Down** | Move the focus. Home: next or previous channel (VFO: frequency step), or zone or talk target with **Settings > Keys > Up/Down on Home** (the knob has its own setting). Editors: change the value | Repeats |
+ | **\*** | Quick settings. While you transmit on FM with **PTT**: its [touch tone](08-fm.md#touch-tones-dtmf) | Lock or unlock the keys |
+ | **#** | While you transmit on FM with **PTT**: its [touch tone](08-fm.md#touch-tones-dtmf). Otherwise: actions for the focused item. Home: actions for the last caller. VFO: tunes a frequency being typed, as **OK** | DMR channels: the talk target picker (pick a talkgroup, or type an ID). Recent is **OK**, **3** |
+ | **0** to **9** | Home: start Find. Lists: pick a numbered row, or type to filter. VFO: type a frequency. While you transmit with **PTT**: FM sends the key's [touch tone](08-fm.md#touch-tones-dtmf), DMR nothing | Home: speed dial (unavailable). While you transmit with **PTT**: as a press |
+@@ -51,6 +51,16 @@ Each key press gives a short key beep unless **Settings > Sound > Key tones** is
+ While the keys are locked (hold **\***), **PTT** still works. When **Settings > Key lock > PTT when locked** is off,
+ **PTT** gives an error beep and "PTT is off while locked: hold * to unlock".
+ 
++## Rotary encoder (FrankenFox)
++
++In **Settings > Keys > Rotary encoder**, select **Channel** (default), **Auto** or **Talkgroup**.
++Auto selects the independent bank on conventional DMR, NXDN and P25 memory channels; otherwise the knob steps
++channels or VFO frequency normally. Talkgroup mode does not change channels if the bank is empty or unsupported.
++Both directions wrap, skipping invalid and other-mode records. The selected group is temporary on the current
++channel, and its name and number appear in a toast. No codeplug write is made. The arrow keys remain independent.
++PTT, scanning, hotspot operation and dual-watch keep their existing protections. Trunked NXDN/P25 and VFO talkgroup
++selection are not supported. Bank contents must be independently imported via the CPS.
++
+ ## Moving around
+ 
+ The Home screen is the base. Every other screen is at most three levels away from it.
+diff --git a/tests/host/cpsTest.c b/tests/host/cpsTest.c
+index 60c5840..5714530 100644
+--- a/tests/host/cpsTest.c
++++ b/tests/host/cpsTest.c
+@@ -785,10 +785,25 @@ static void test_programming_pin(void)
+ 	CHECK(settings_programming_allowed() && settings_flush());
+ }
+ 
++static void test_ff_encoder(void)
++{
++ const uint8_t get[]={ 'D',0xF5,0 }, set[]={ 'D',0xF5,1,2 }, invalid[]={ 'D',0xF5,1,3 };
++ CHECK(request(get,sizeof get,1)==6 && out[3]==1 && out[4]==1 && out[5]==0);
++ CHECK(request(set,sizeof set,1)==6 && out[3]==0 && out[5]==0);
++ control(0,0);
++ CHECK(request(set,sizeof set,1)==6 && out[3]==1 && out[5]==2);
++ CHECK(request(invalid,sizeof invalid,1)==6 && out[3]==0 && out[5]==2);
++ control(5,0);
++ CHECK(request(get,sizeof get,1)==6 && out[3]==1 && out[5]==2);
++ settings_t st;settings_read(&st);CHECK(settings_ff_encoder(&st)==2);
++ settings_t *w=settings_begin(); settings_set_ff_encoder(w,0);settings_end(now);CHECK(settings_flush());
++}
++
+ int main(void)
+ {
+ 	populate();
+ 	test_programming_pin();
++	test_ff_encoder();
+ 	test_info();
+ 	test_read_session();
+ 	test_qdmr_framing();
+diff --git a/tests/host/ffEncoderBankTest.c b/tests/host/ffEncoderBankTest.c
+new file mode 100644
+index 0000000..e74aca2
+--- /dev/null
++++ b/tests/host/ffEncoderBankTest.c
+@@ -0,0 +1,39 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 FrankenFox contributors
++#include <assert.h>
++#include <stdio.h>
++#include "codeplug/banks_v12.h"
++#include "settings/settings.h"
++static uint8_t flash[FF12_REGION];
++static unsigned reads;
++static bool rd(void *ctx,uint32_t off,void *buf,uint32_t n){
++ (void)ctx;reads++;if(off>sizeof flash||n>sizeof flash-off)return false;memcpy(buf,flash+off,n);return true;
++}
++static bool wr(void *ctx,uint32_t off,const void *buf,uint32_t n){
++ (void)ctx;if(off>sizeof flash||n>sizeof flash-off)return false;memcpy(flash+off,buf,n);return true;
++}
++static void put(const ff12_io *io,uint16_t slot,unsigned mode,uint32_t id){
++ uint8_t r[28]={0};memcpy(r,"Group",5);ff12_le(r+16,id);r[20]=mode;assert(ff12_add(io,FF12_TG,slot,r));
++}
++int main(void){
++ ff12_io io={NULL,rd,wr};uint8_t raw[32];uint16_t slot;uint32_t off;
++ memset(flash,255,sizeof flash);
++ assert(!ff12_tg_search(&io,1,0,1,0,&slot,raw));assert(ff12_init(&io));
++ put(&io,1,1,91);put(&io,2,2,123);put(&io,3,3,456);put(&io,9999,1,404);put(&io,10000,1,505);
++ assert(ff12_offset(FF12_TG,9999,&off));flash[off+28]^=1;
++ assert(ff12_tg_search(&io,1,0,1,0,&slot,raw)&&slot==1);
++ reads=0;assert(ff12_tg_search(&io,1,1,1,0,&slot,raw)&&slot==10000&&reads<=1252);
++ assert(ff12_tg_search(&io,1,10000,1,0,&slot,raw)&&slot==1);
++ assert(ff12_tg_search(&io,1,1,-1,0,&slot,raw)&&slot==10000);
++ assert(ff12_tg_search(&io,1,10000,-1,0,&slot,raw)&&slot==1);
++ assert(ff12_tg_search(&io,2,0,-1,0,&slot,raw)&&slot==2);
++ assert(ff12_tg_search(&io,3,0,1,456,&slot,raw)&&slot==3);
++ assert(!ff12_tg_search(&io,1,0,1,404,&slot,raw));
++ assert(!ff12_tg_search(&io,0,0,1,0,&slot,raw));
++ assert(!ff12_tg_search(&io,1,10001,1,0,&slot,raw));
++ settings_t s={0};s.home_flags=SETTINGS_HOME_ORANGE_THEME|SETTINGS_HOME_NO_ZONE;
++ assert(settings_ff_encoder(&s)==0&&settings_set_ff_encoder(&s,2)&&settings_ff_encoder(&s)==2);
++ assert((s.home_flags&~SETTINGS_FF_ENCODER_MASK)==(SETTINGS_HOME_ORANGE_THEME|SETTINGS_HOME_NO_ZONE));
++ assert(!settings_set_ff_encoder(&s,3)&&settings_ff_encoder(&s)==2);
++ puts("FF12 rotary: boundary, sparse/CRC, wrap, filtering and settings compatibility passed");
++}
+diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
+index 5c15e8f..b6d599a 100644
+--- a/tests/host/sim/ui_sim.c
++++ b/tests/host/sim/ui_sim.c
+@@ -2,6 +2,7 @@
+ // Copyright (c) 2026 The RadioFoundry Authors
+ // Copyright (c) 2026 lyra XE1POC (changes)
+ // Copyright (c) 2026 Henri Lavikainen OH6HL (changes)
++// Copyright (c) 2026 FrankenFox contributors (rotary talkgroup selection)
+ // The UI host simulator (ui_sim.h). Everything core/ui needs from the firmware is simulated here: the board
+ // descriptor, hal_millis, the radio core (radio_get_view / radio_req_*), the codeplug, the host link and the
+ // services other packages own (ui_svc.h; the settings store is the weak one from ui_svc_stub.c).
+@@ -3263,6 +3264,7 @@ void sim_reset(const sim_geom_t *g, sim_map_t map)
+ 	ui_svc_setting_set(UI_SET_DSTAR_TX_EQ, 0);
+ #endif
+ 	ui_svc_setting_set(UI_SET_UPDOWN_HOME, 0);
++	ui_svc_setting_set(UI_SET_FF_ENCODER, 0);
+ 	ui_svc_setting_set(UI_SET_VFO_STEP, 0);
+ 	ui_svc_setting_set(UI_SET_BCAST_STEP, 200);
+ 	sim_step = 0;
+diff --git a/tests/host/uiSignalToolsTest.c b/tests/host/uiSignalToolsTest.c
+index d942f3c..eaa5d44 100644
+--- a/tests/host/uiSignalToolsTest.c
++++ b/tests/host/uiSignalToolsTest.c
+@@ -6,6 +6,7 @@
+ #include "radio/monitor_cw.h"
+ #include "radio/radio_am.h"
+ #include "ui/ui_nav.h"
++#include "codeplug/codeplug_modes.h"
+ // The simulator owns a writable descriptor, as in sim/ui_sim.c.
+ #define board board_as_declared
+ #include "board.h"
+@@ -319,11 +320,43 @@ static void foxhunt_test(void)
+     CHECK(sim_view()->ch.rx_hz == previous);
+ }
+ 
++static void encoder_test(const sim_geom_t *screen)
++{
++ sim_reset(screen,SIM_MAP_K);
++ CHECK(run("dlmode:dmr"));
++ const uint16_t channel=sim_view()->channel_number;
++ const uint32_t frequency=sim_view()->ch.rx_hz;
++ CHECK(ui_svc_setting_set(UI_SET_FF_ENCODER,2));
++ CHECK(run("enc+ expect:talk=91"));
++ CHECK(run("enc+ expect:talk=505"));
++ CHECK(run("enc+ expect:talk=91"));
++ CHECK(run("enc- expect:talk=505"));
++ CHECK(sim_view()->channel_number==channel&&sim_view()->ch.rx_hz==frequency);
++ CHECK(sim_rec.codeplug_writes==0&&sim_rec.tx_count==0);
++ CHECK(run("pttdown enc+ pttup expect:talk=505"));
++ CHECK(run("dlmode:nxdn enc+ expect:airtalk=65000"));
++ CHECK(run("enc- expect:airtalk=65000"));
++ CHECK(run("dlmode:p25 enc+ expect:airtalk=10100"));
++ ((radio_view_t *)sim_view())->ch.kind=CODEPLUG_KIND_P25_TRUNK;
++ CHECK(run("enc+"));
++ CHECK(sim_view()->channel_number==channel);
++ ((radio_view_t *)sim_view())->ch.kind=CODEPLUG_KIND_NONE;
++ CHECK(run("dlmode:fm enc+"));
++ CHECK(sim_view()->channel_number==channel);
++ CHECK(ui_svc_setting_set(UI_SET_FF_ENCODER,1));
++ CHECK(run("enc+"));
++ CHECK(sim_view()->channel_number!=channel);
++ sim_reset(screen,SIM_MAP_K);
++ CHECK(run("dlmode:dmr enc+"));
++ CHECK(sim_view()->channel_number!=channel);
++}
++
+ int main(void)
+ {
+ 	const sim_geom_t *screen = sim_geom_find("160x128");
+ 	if (screen == NULL)
+ 		return 1;
++	encoder_test(screen);
+ 	foxhunt_history_test();
+ 	foxhunt_test();
+ 	signal_tools_access_test(screen);

@@ -1,0 +1,68 @@
+name: FrankenFox v1.6 Signal Tools RC
+on:
+  push:
+    branches: [development/v2]
+    paths:
+      - '.github/workflows/v16-signal-rc.yml'
+      - 'tools/build_v16_engineering.py'
+      - 'tools/package_v16_testing.py'
+      - 'tools/v16-test-readme.md'
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: frankenfox-v16-signal-rc
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/development/v2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Existing bank and host decoder regression gates
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined tests/test_banks_v12.c -o /tmp/ff12 && /tmp/ff12
+          node --experimental-default-type=module tests/test_ff12_transfer.mjs
+          cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined firmware/signals/pocsag.c tests/test_pocsag.c -o /tmp/pocsag && /tmp/pocsag
+          python3 tools/capacity_budget.py
+      - run: git submodule update --init upstream/dm32-nxdn-p25
+      - name: Upstream signal scan regressions
+        run: python3 upstream/dm32-nxdn-p25/tools/build_current.py --monitor-cw-tests-only
+      - name: Build full multimode signal candidate, size and stack checks
+        run: python3 tools/build_v16_engineering.py
+      - name: APRS host regressions
+        run: |
+          T=build/v16-engineering-source/tests/host
+          make -C "$T" -j2 aprsTest aprsRadioTest
+          (cd "$T" && ./aprsTest && ./aprsRadioTest)
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 3.1.74
+      - name: Build matching native simulator
+        run: |
+          python3 tools/build_multimode_sim.py build/v16-engineering-source build/v16-ui build/v16-engineering/resolved-features.json "$GITHUB_SHA"
+          python3 -c 'import json,pathlib; p=pathlib.Path("build/v16-ui/release.json"); m=json.loads(p.read_text()); m["version"]="v1.6-engineering"; p.write_text(json.dumps(m))'
+          (cd build/v16-ui && sha256sum radio-ui.mjs radio-ui.wasm LICENSE.txt DONOR-GPL-3.0.txt release.json > SHA256SUMS.txt)
+          tar -C build/v16-ui -czf build/v16-engineering/dm32-vk-ui-v1.6-engineering.tar.gz .
+          (cd build/v16-engineering && sha256sum *.bin *.tar.gz manifest.json resolved-features.json > SHA256SUMS.txt)
+      - name: Retrieve previously verified compatible web CPS
+        run: |
+          set -euo pipefail
+          gh run view 52028475971 --json headSha,status,conclusion | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["headSha"]=="399fe8f68f32d3481fb47dc5fb4c3c78dd4bf484" and d["status"]=="completed" and d["conclusion"]=="success",d'
+          gh run download 52028475971 --name FrankenFox-Web --dir incoming/web
+      - name: Assemble test-only suite
+        run: python3 tools/package_v16_testing.py --firmware build/v16-engineering --web incoming/web/FrankenFox-Web.zip --out release/v1.6 --work release/work
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FrankenFox-v1.6-rc1-bench
+          path: release/v1.6/
+          if-no-files-found: error
+      - name: Publish opt-in engineering prerelease
+        run: |
+          set -euo pipefail
+          if gh release view v1.6-rc1 >/dev/null 2>&1; then echo 'v1.6-rc1 exists; refusing to overwrite'; exit 1; fi
+          gh release create v1.6-rc1 release/v1.6/* --target "$GITHUB_SHA" --prerelease --latest=false --title "FrankenFox v1.6 RC1 — Signal Tools bench testing" --notes-file release/v1.6/TESTING.md

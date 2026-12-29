@@ -41,9 +41,16 @@ static inline bool ff12_init(const ff12_io *io){
  for(uint32_t a=0;a<FF12_REGION;a+=sizeof b){if(!io->read(io->ctx,a,b,sizeof b))return false;for(unsigned i=0;i<sizeof b;i++)if(b[i]!=255)return false;}
  return io->write(io->ctx,FF12_STRIDE,magic,8)&&io->write(io->ctx,0,magic,8)&&ff12_ready(io);
 }
+/* Distinguish vacant flash from corrupt records and transport failures. */
+typedef enum { FF12_IO_ERROR=0, FF12_PRESENT=1, FF12_VACANT=2, FF12_CORRUPT=3 } ff12_status;
+static inline ff12_status ff12_inspect(const ff12_io *io,ff12_bank bank,uint32_t slot,uint8_t r[32]){
+ uint32_t a;if(!r||!ff12_offset(bank,slot,&a)||!ff12_ready(io)||!io->read(io->ctx,a,r,32))return FF12_IO_ERROR;
+ bool blank=true;for(unsigned i=0;i<32;i++)if(r[i]!=255){blank=false;break;}
+ if(blank)return FF12_VACANT;
+ return ff12_valid(bank,r)&&ff12_num(r+28)==ff12_crc(r,28)?FF12_PRESENT:FF12_CORRUPT;
+}
 static inline bool ff12_get(const ff12_io *io,ff12_bank bank,uint32_t slot,uint8_t r[32]){
- uint32_t a;if(!r||!ff12_offset(bank,slot,&a)||!ff12_ready(io)||!io->read(io->ctx,a,r,32))return false;
- return ff12_valid(bank,r)&&ff12_num(r+28)==ff12_crc(r,28);
+ return ff12_inspect(io,bank,slot,r)==FF12_PRESENT;
 }
 /* Only vacant records; caller must provide journaled, bounded writes and lock. */
 static inline bool ff12_add(const ff12_io *io,ff12_bank bank,uint32_t slot,const uint8_t r[28]){

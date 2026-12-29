@@ -1,0 +1,76 @@
+name: FrankenFox v1.9.1 native firmware and simulator
+on:
+  push:
+    branches: [development/v2]
+    paths:
+      - '.github/workflows/v19-foxhunt-rc.yml'
+      - 'tools/build_v19_engineering.py'
+      - 'tools/package_v19_testing.py'
+      - 'tools/v19-test-readme.md'
+      - 'tools/prepare_v19_spectrum.py'
+      - 'firmware/signals/v19-spectrum.patch'
+      - 'firmware/signals/v19-encoder.patch'
+      - 'tools/brand_v191.py'
+      - 'firmware/signals/v191.patch'
+      - 'tests/test_v191.py'
+      - 'tests/test_v19_encoder.mjs'
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: frankenfox-v19-foxhunt-rc
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/development/v2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Existing bank and host decoder regression gates
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined tests/test_banks_v12.c -o /tmp/ff12 && /tmp/ff12
+          node --experimental-default-type=module tests/test_ff12_transfer.mjs
+          cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined firmware/signals/pocsag.c tests/test_pocsag.c -o /tmp/pocsag && /tmp/pocsag
+          python3 tools/capacity_budget.py
+      - run: git submodule update --init upstream/dm32-nxdn-p25
+      - name: Upstream signal scan regressions
+        run: python3 upstream/dm32-nxdn-p25/tools/build_current.py --monitor-cw-tests-only
+      - name: Build full multimode signal candidate, size and stack checks
+        run: python3 tools/build_v19_engineering.py
+      - name: APRS host regressions
+        run: |
+          T=build/v19-engineering-source/tests/host
+          make -C "$T" -j2 aprsTest aprsRadioTest
+          (cd "$T" && ./aprsTest && ./aprsRadioTest)
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 3.1.74
+      - name: Build matching native simulator
+        run: |
+          python3 tools/build_multimode_sim.py build/v19-engineering-source build/v19-ui build/v19-engineering/resolved-features.json "$GITHUB_SHA"
+          python3 -c 'import json,pathlib; p=pathlib.Path("build/v19-ui/release.json"); m=json.loads(p.read_text()); m["version"]="v1.9.1-engineering"; p.write_text(json.dumps(m))'
+          (cd build/v19-ui && sha256sum radio-ui.mjs radio-ui.wasm LICENSE.txt DONOR-GPL-3.0.txt release.json > SHA256SUMS.txt)
+          tar -C build/v19-ui -czf build/v19-engineering/dm32-vk-ui-v1.9.1-engineering.tar.gz .
+          (cd build/v19-engineering && sha256sum *.bin *.tar.gz manifest.json resolved-features.json > SHA256SUMS.txt)
+      - name: Retrieve previously verified compatible web CPS
+        run: |
+          set -euo pipefail
+          gh release download v1.9 --pattern FrankenFox-v1.9-live-suite.zip --dir incoming/web
+          echo "a41cf9cb2f68dac855f95a418560202ebc96b88ca3d01c6e1a850aa033bb5a41  incoming/web/FrankenFox-v1.9-live-suite.zip" | sha256sum -c
+      - name: Assemble verified experimental live suite
+        run: python3 tools/package_v19_testing.py --firmware build/v19-engineering --web incoming/web/FrankenFox-v1.9-live-suite.zip --out release/v1.9.1 --work release/work
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: FrankenFox-v1.9.1
+          path: release/v1.9.1/
+          if-no-files-found: error
+      - name: Publish hardware-test prerelease
+        run: |
+          set -euo pipefail
+          if gh release view v1.9.1 >/dev/null 2>&1; then echo 'v1.9.1 exists; refusing to overwrite'; exit 1; fi
+          gh release create v1.9.1 release/v1.9.1/* --target "$GITHUB_SHA" --prerelease --latest=false --title "FrankenFox v1.9.1 — talkgroup lookup, menu and installer branding (hardware test)" --notes-file release/v1.9.1/TESTING.md

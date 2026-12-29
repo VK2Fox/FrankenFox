@@ -1,0 +1,45 @@
+name: FrankenFox v1.5 engineering candidate
+on:
+  push:
+    branches: [development/v2]
+    paths:
+      - 'tools/build_v15_engineering.py'
+      - 'firmware/storage/**'
+      - 'tools/prepare_v12_banks.py'
+      - 'web-cps/ff12-transfer.js'
+      - 'tests/test_ff12_transfer.mjs'
+      - '.github/workflows/v15-engineering.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined tests/test_banks_v12.c -o /tmp/ff12 && /tmp/ff12
+      - run: node --experimental-default-type=module tests/test_ff12_transfer.mjs
+      - run: python3 tools/capacity_budget.py
+      - run: git submodule update --init upstream/dm32-nxdn-p25
+      - run: python3 tools/build_v15_engineering.py
+      - name: APRS host regressions
+        run: |
+          T=build/v15-engineering-source/tests/host
+          make -C "$T" -j2 aprsTest aprsRadioTest
+          (cd "$T" && ./aprsTest && ./aprsRadioTest)
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 3.1.74
+      - name: Matching simulator
+        run: |
+          python3 tools/build_multimode_sim.py build/v15-engineering-source build/v15-ui build/v15-engineering/resolved-features.json "$GITHUB_SHA"
+          python3 -c 'import json,pathlib; p=pathlib.Path("build/v15-ui/release.json"); m=json.loads(p.read_text()); m["version"]="v1.5-engineering"; p.write_text(json.dumps(m))'
+          (cd build/v15-ui && sha256sum radio-ui.mjs radio-ui.wasm LICENSE.txt DONOR-GPL-3.0.txt release.json > SHA256SUMS.txt)
+          tar -C build/v15-ui -czf build/v15-engineering/dm32-vk-ui-v1.5-engineering.tar.gz .
+          (cd build/v15-engineering && sha256sum *.bin *.tar.gz manifest.json resolved-features.json > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FrankenFox-v1.5-engineering-NOT-FOR-PUBLIC-FLASHING
+          path: build/v15-engineering/
+          if-no-files-found: error

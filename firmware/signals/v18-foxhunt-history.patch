@@ -1,0 +1,307 @@
+--- a/core/radio/foxhunt.h
++++ b/core/radio/foxhunt.h
+@@ -18,4 +18,28 @@
+     if (!foxhunt_sample_valid(dbm) || dbm <= -130) return 0;
+     return dbm >= -30 ? 100 : dbm + 130;
+ }
++// 60 measurements, nominally one every 100 ms. Zero encodes a missing sample.
++#define FOXHUNT_HISTORY_SIZE 60u
++typedef struct {
++    uint8_t samples[FOXHUNT_HISTORY_SIZE];
++    uint8_t next, count;
++} foxhunt_history_t;
++
++static inline void foxhunt_history_reset(foxhunt_history_t *h)
++{
++    h->next = h->count = 0;
++}
++static inline void foxhunt_history_push(foxhunt_history_t *h, int16_t dbm)
++{
++    h->samples[h->next] = foxhunt_sample_valid(dbm) ? (uint8_t)(dbm + 161) : 0;
++    h->next = (uint8_t)((h->next + 1u) % FOXHUNT_HISTORY_SIZE);
++    if (h->count < FOXHUNT_HISTORY_SIZE) ++h->count;
++}
++static inline int16_t foxhunt_history_at(const foxhunt_history_t *h, unsigned age)
++{
++    if (age >= h->count) return 0;
++    unsigned idx = (h->next + FOXHUNT_HISTORY_SIZE - 1u - age) % FOXHUNT_HISTORY_SIZE;
++    uint8_t sample = h->samples[idx];
++    return sample ? (int16_t)sample - 161 : 0;
++}
+ #endif
+--- a/core/radio/radio.h
++++ b/core/radio/radio.h
+@@ -448,10 +448,11 @@
+ 
+ #if CONFIG_MONITOR_SCAN
+ #include "radio/monitor_cw.h"
++#include "radio/foxhunt.h"
+ 
+ enum { MONITOR_DMR_NO_CONTROL, MONITOR_DMR_CONTROL, MONITOR_DMR_TSCC };
+ enum { RADIO_MONITOR_STOP, RADIO_MONITOR_PAUSE, RADIO_MONITOR_RESUME, RADIO_MONITOR_SKIP,
+-       RADIO_MONITOR_FOX_GAIN, RADIO_MONITOR_FOX_PEAK_RESET };
++       RADIO_MONITOR_FOX_GAIN, RADIO_MONITOR_FOX_PEAK_RESET, RADIO_MONITOR_FOX_REFERENCE };
+ typedef struct {
+ 	uint32_t hz, tg;		// tg = UINT32_MAX when unavailable; private IDs are omitted
+ 	int16_t rssi_dbm;
+@@ -460,7 +461,8 @@
+ 	uint8_t cc, ts;		// CC = UINT8_MAX, TS = 0 when unavailable
+ 	bool restore_fault, auto_digital, control;
+ 	bool foxhunt, fox_low, fox_atten_available;
+-	int16_t fox_peak; // zero means no valid sample
++	int16_t fox_peak, fox_reference; // zero means no valid sample
++	foxhunt_history_t fox_history;
+ 	uint32_t voice_hz, network, source_id;
+ 	uint16_t system_id, site, missing;
+ 	uint8_t dmr_control;	// CRC-verified control block or Tier III control-channel signalling
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -9888,7 +9888,8 @@
+     v->fox_atten_available = v->foxhunt && board.radio->foxhunt_low != NULL;
+     if (!v->foxhunt) {
+         v->fox_low = false;
+-        v->fox_peak = 0;
++        v->fox_peak = v->fox_reference = 0;
++        foxhunt_history_reset(&v->fox_history);
+         if (scan->peak > -160)
+             v->rssi_dbm = scan->peak;
+     }
+@@ -10207,7 +10208,8 @@
+ 	(void)generation;
+ 	monitor_metadata_clear(&sm->view.monitor_scan);
+     sm->view.monitor_scan.rssi_dbm = sm->monitor_session.scan.cfg.foxhunt ? 0 : -160;
+-    sm->view.monitor_scan.fox_peak = 0;
++    sm->view.monitor_scan.fox_peak = sm->view.monitor_scan.fox_reference = 0;
++    foxhunt_history_reset(&sm->view.monitor_scan.fox_history);
+     sm->view.monitor_scan.fox_low = false;
+     sm->monitor_hold_clear_ms = 0;
+ 	if (!monitor_tune_profile(sm, hz, NULL))
+@@ -10311,11 +10313,14 @@
+         if (cmd == RADIO_MONITOR_FOX_GAIN && board.radio->foxhunt_low &&
+             board.radio->foxhunt_low(!v->fox_low)) {
+             v->fox_low = !v->fox_low;
+-            v->rssi_dbm = v->fox_peak = 0;
++            v->rssi_dbm = v->fox_peak = v->fox_reference = 0;
++            foxhunt_history_reset(&v->fox_history);
+             sm->monitor_probe_ms = now_ms; // allow RF settling; don't reuse the previous gain sample
+             s->scan.state = MC_SETTLE;
+         } else if (cmd == RADIO_MONITOR_FOX_PEAK_RESET) {
+             v->fox_peak = 0;
++        } else if (cmd == RADIO_MONITOR_FOX_REFERENCE && foxhunt_sample_valid(v->rssi_dbm)) {
++            v->fox_reference = v->rssi_dbm;
+         }
+         monitor_view_update(sm);
+         return;
+@@ -10545,6 +10550,7 @@
+         v->rssi_dbm = foxhunt_sample_valid(st.rssi_dbm) ? st.rssi_dbm : 0;
+         if (v->rssi_dbm && (!v->fox_peak || v->rssi_dbm > v->fox_peak))
+             v->fox_peak = v->rssi_dbm;
++        foxhunt_history_push(&v->fox_history, v->rssi_dbm);
+         monitor_view_update(sm);
+         return;
+     }
+--- a/core/ui/foxhunt.inc
++++ b/core/ui/foxhunt.inc
+@@ -70,7 +70,46 @@
+             !m->fox_atten_available ? "ATT unavailable" :
+             m->fox_low ? "ATT: LNA off (uncal.)" : "ATT: Off";
+         gfx_text(tiny, 2, y, gain, ui_col.fg);
+-        ui_draw_bottom(&ui_st, "OK ATT  Up Peak  Back");
++        y += tiny->h + 2;
++        sb_init(&b, text, sizeof text);
++        sb_str(&b, "Ref ");
++        if (foxhunt_sample_valid(m->fox_reference)) {
++            sb_i32(&b, m->fox_reference);
++            if (foxhunt_sample_valid(m->rssi_dbm)) {
++                int delta = (int)m->rssi_dbm - m->fox_reference;
++                sb_str(&b, "  Delta ");
++                if (delta >= 0) sb_chr(&b, '+');
++                sb_i32(&b, delta);
++                sb_str(&b, " dB");
++            }
++        } else sb_str(&b, "-- (Down to set)");
++        gfx_text(tiny, 2, y, text, ui_col.fg);
++        y += tiny->h + 4;
++        // Fixed scale; missing samples leave gaps, and history is never carried across gain modes.
++        int bottom = ui_layout.hint_y - tiny->h - 4;
++        int left = gfx_text_width(tiny, "-160") + 4, right = gfx_width() - 3;
++        if (bottom - y >= 14 && right > left) {
++            gfx_hline(left, y, right - left + 1, ui_col.line);
++            gfx_hline(left, bottom, right - left + 1, ui_col.line);
++            gfx_text(tiny, 2, y, "-30", ui_col.dim);
++            gfx_text(tiny, 2, bottom - tiny->h, "-160", ui_col.dim);
++            int lx = -1, ly = 0;
++            for (unsigned age = m->fox_history.count; age-- > 0;) {
++                int dbm = foxhunt_history_at(&m->fox_history, age);
++                if (!dbm) { lx = -1; continue; }
++                int x = right - (int)(age * (unsigned)(right - left) / (FOXHUNT_HISTORY_SIZE - 1u));
++                int py = dbm >= -30 ? y : bottom - (dbm + 160) * (bottom - y) / 130;
++                if (lx >= 0) {
++                    gfx_hline(lx, ly, x - lx + 1, ui_col.rx);
++                    int top = py < ly ? py : ly;
++                    gfx_vline(x, top, (py > ly ? py : ly) - top + 1, ui_col.rx);
++                } else gfx_pixel(x, py, ui_col.rx);
++                lx = x; ly = py;
++            }
++            gfx_text(tiny, left, bottom + 1, "~6 s", ui_col.dim);
++            gfx_text(tiny, right - gfx_text_width(tiny, "Now"), bottom + 1, "Now", ui_col.dim);
++        }
++        ui_draw_bottom(&ui_st, "OK ATT  Up Peak  Down Ref");
+     }
+     ui_draw_banner(&ui_st);
+ }
+@@ -90,6 +129,12 @@
+         }
+         if (ev->action == ACT_NAV_UP) {
+             radio_req_monitor_scan(RADIO_MONITOR_FOX_PEAK_RESET);
++            return true;
++        }
++        if (ev->action == ACT_NAV_DOWN) {
++            if (foxhunt_sample_valid(m->rssi_dbm) && !m->restore_fault)
++                radio_req_monitor_scan(RADIO_MONITOR_FOX_REFERENCE);
++            else ui_toast("Wait for signal reading");
+             return true;
+         }
+         return false;
+--- a/tests/host/radioListenBandsTest.c
++++ b/tests/host/radioListenBandsTest.c
+@@ -980,10 +980,15 @@
+     run(400);
+     CHECK(sm.view.monitor_scan.state == MC_LISTEN && hw.rx_hz == c.lo);
+     CHECK(sm.view.monitor_scan.rssi_dbm == -115 && sm.view.monitor_scan.fox_peak == -115);
++    CHECK(foxhunt_history_at(&sm.view.monitor_scan.fox_history, 0) == -115);
++    req(RREQ_MONITOR_SCAN, RADIO_MONITOR_FOX_REFERENCE);
++    CHECK(sm.view.monitor_scan.fox_reference == -115);
+     int tunes = hw.rx_calls;
+     hw.sig_rssi = -65;
+     run(400);
+     CHECK(sm.view.monitor_scan.rssi_dbm == -65 && sm.view.monitor_scan.fox_peak == -65);
++    CHECK(sm.view.monitor_scan.fox_reference == -115);
++    CHECK(foxhunt_history_at(&sm.view.monitor_scan.fox_history, 0) == -65);
+     hw.sig_rssi = -90;
+     run(400);
+     CHECK(sm.view.monitor_scan.rssi_dbm == -90 && sm.view.monitor_scan.fox_peak == -65);
+@@ -991,6 +996,7 @@
+     monitor_tx_blocked();
+     req(RREQ_MONITOR_SCAN, RADIO_MONITOR_FOX_GAIN);
+     CHECK(hw.fox_low && sm.view.monitor_scan.fox_low && !sm.view.monitor_scan.fox_peak);
++    CHECK(sm.view.monitor_scan.fox_reference == 0 && sm.view.monitor_scan.fox_history.count == 0);
+     hw.sig_rssi = -110;
+     run(400);
+     CHECK(sm.view.monitor_scan.rssi_dbm == -110 && sm.view.monitor_scan.fox_peak == -110);
+@@ -999,6 +1005,7 @@
+     req(RREQ_MONITOR_SCAN, RADIO_MONITOR_STOP);
+     CHECK(!hw.fox_low && !hw.monitor_rx_only && !sm.view.monitor_scan.foxhunt);
+     CHECK(sm.view.ch.rx_hz == previous && hw.tx_calls == 0);
++    CHECK(sm.view.monitor_scan.fox_reference == 0 && sm.view.monitor_scan.fox_history.count == 0);
+ }
+ 
+ static void test_monitor_am(void)
+--- a/tests/host/sim/ui_sim.c
++++ b/tests/host/sim/ui_sim.c
+@@ -1799,7 +1799,7 @@
+ }
+ #if CONFIG_MONITOR_SCAN
+ #include "radio/foxhunt.h"
+-static uint32_t sim_monitor_hi, sim_monitor_step;
++static uint32_t sim_monitor_hi, sim_monitor_step, sim_fox_sample_ms;
+ bool radio_req_foxhunt_start(uint32_t hz)
+ {
+     if (!foxhunt_frequency(hz) || view.monitor_scan.state != MC_OFF ||
+@@ -1809,6 +1809,7 @@
+         .hz = hz, .state = MC_LISTEN, .foxhunt = true, .fox_atten_available = true,
+         .rssi_dbm = view.rssi_dbm, .fox_peak = view.rssi_dbm,
+     };
++    sim_fox_sample_ms = now_ms;
+     changed();
+     return true;
+ }
+@@ -1839,11 +1840,15 @@
+ 		return;
+ 	switch (command) {
+     case RADIO_MONITOR_STOP:
+-        m->state = MC_OFF; m->foxhunt = m->fox_low = m->fox_atten_available = false; break;
++        m->state = MC_OFF; m->foxhunt = m->fox_low = m->fox_atten_available = false;
++        m->fox_reference = m->fox_peak = 0; foxhunt_history_reset(&m->fox_history); break;
+     case RADIO_MONITOR_FOX_GAIN:
+-        if (m->foxhunt) { m->fox_low = !m->fox_low; m->fox_peak = m->rssi_dbm = 0; } break;
++        if (m->foxhunt) { m->fox_low = !m->fox_low; m->fox_reference = m->fox_peak = m->rssi_dbm = 0; foxhunt_history_reset(&m->fox_history); sim_fox_sample_ms = now_ms; } break;
+     case RADIO_MONITOR_FOX_PEAK_RESET:
+         if (m->foxhunt) m->fox_peak = 0;
++        break;
++    case RADIO_MONITOR_FOX_REFERENCE:
++        if (m->foxhunt && foxhunt_sample_valid(m->rssi_dbm)) m->fox_reference = m->rssi_dbm;
+         break;
+ 	case RADIO_MONITOR_PAUSE: m->state = MC_PAUSED; break;
+ 	case RADIO_MONITOR_SKIP:
+@@ -3045,17 +3050,17 @@
+ 	}
+     view.hotspot = hotspot_on;
+ #if CONFIG_MONITOR_SCAN
+-    if (view.monitor_scan.foxhunt) {
++    if (view.monitor_scan.foxhunt && now_ms - sim_fox_sample_ms >= 100u) {
++        sim_fox_sample_ms = now_ms;
+         radio_monitor_view_t *m = &view.monitor_scan;
+         // Simulated input only: not a prediction of the actual LNA-off loss.
+         int16_t sample = view.rssi_dbm;
+         if (m->fox_low && foxhunt_sample_valid(sample)) sample -= 25;
+         if (!foxhunt_sample_valid(sample)) sample = 0;
+-        if (sample != m->rssi_dbm || (sample && !m->fox_peak)) {
+-            m->rssi_dbm = sample;
+-            if (sample && (!m->fox_peak || sample > m->fox_peak)) m->fox_peak = sample;
+-            changed();
+-        }
++        m->rssi_dbm = sample;
++        if (sample && (!m->fox_peak || sample > m->fox_peak)) m->fox_peak = sample;
++        foxhunt_history_push(&m->fox_history, sample);
++        changed();
+     }
+ #endif
+ #if CONFIG_RSSI_GRAPH
+--- a/tests/host/uiSignalToolsTest.c
++++ b/tests/host/uiSignalToolsTest.c
+@@ -256,6 +256,22 @@
+ 	CHECK(have_scan && have_morse);
+ }
+ 
++static void foxhunt_history_test(void)
++{
++    foxhunt_history_t h = {0};
++    CHECK(foxhunt_history_at(&h, 0) == 0);
++    for (unsigned i = 0; i < FOXHUNT_HISTORY_SIZE + 3; ++i)
++        foxhunt_history_push(&h, -140 + (int)i);
++    CHECK(h.count == FOXHUNT_HISTORY_SIZE);
++    CHECK(foxhunt_history_at(&h, 0) == -78);
++    CHECK(foxhunt_history_at(&h, FOXHUNT_HISTORY_SIZE - 1) == -137);
++    foxhunt_history_push(&h, 0);
++    CHECK(foxhunt_history_at(&h, 0) == 0);
++    CHECK(foxhunt_history_at(&h, 1) == -78);
++    foxhunt_history_reset(&h);
++    CHECK(h.count == 0 && foxhunt_history_at(&h, 0) == 0);
++}
++
+ static void foxhunt_test(void)
+ {
+     const sim_geom_t *screen = sim_geom_find("240x320i10x5");
+@@ -275,7 +291,13 @@
+     ((radio_view_t *)sim_view())->rssi_dbm = -85;
+     CHECK(run("wait:200 expect:shows=-85"));
+     CHECK(sim_view()->monitor_scan.rssi_dbm == -85 && sim_view()->monitor_scan.fox_peak == -85);
++    CHECK(run("down wait:200 expect:shows=Ref"));
++    CHECK(sim_view()->monitor_scan.fox_reference == -85);
++    ((radio_view_t *)sim_view())->rssi_dbm = -70;
++    CHECK(run("wait:300 expect:shows=+15"));
++    CHECK(foxhunt_history_at(&sim_view()->monitor_scan.fox_history, 0) == -70);
+     CHECK(run("ok wait:200 ptt"));
++    CHECK(sim_view()->monitor_scan.fox_reference == 0);
+     CHECK(sim_view()->monitor_scan.fox_low && sim_rec.tx_count == 0);
+     CHECK(run("expect:shows=uncal."));
+     CHECK(run("up ok wait:200"));
+@@ -290,6 +312,7 @@
+ 	const sim_geom_t *screen = sim_geom_find("160x128");
+ 	if (screen == NULL)
+ 		return 1;
++	foxhunt_history_test();
+ 	foxhunt_test();
+ 	signal_tools_access_test(screen);
+ 	monitor_rx_bands_test(screen);
