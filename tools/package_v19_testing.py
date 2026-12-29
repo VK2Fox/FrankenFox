@@ -2,12 +2,12 @@
 """Prepare a hardware-unverified DM32 release suite from exact successful CI artifacts."""
 import os, argparse, hashlib, json, pathlib, shutil, tarfile, zipfile
 
-TAG="v1.9"
+TAG="v1.9.1"
 SOURCE=os.environ["GITHUB_SHA"]
-WEB_SOURCE="ebefb5b94a770082dff88123ccb54f27ead325fa"
-WEB_ZIP_SHA="6f36acba645f19bb8839a805c43c0dd5a3cebfbdd8b3e10163926a27ed31ccd7"
-IMAGE="FrankenFox-DM32-v1.9-engineering.bin"
-SIM="dm32-vk-ui-v1.9-engineering.tar.gz"
+WEB_SOURCE="a08ed7f2426bf6df9a24b9f11f7a61a74389175e"
+WEB_ZIP_SHA="a41cf9cb2f68dac855f95a418560202ebc96b88ca3d01c6e1a850aa033bb5a41"
+IMAGE="FrankenFox-DM32-v1.9.1-engineering.bin"
+SIM="dm32-vk-ui-v1.9.1-engineering.tar.gz"
 ASSETS={IMAGE,SIM,"manifest.json","resolved-features.json","prepared-source.tar.gz","DONOR-GPL-3.0.txt","RADIOFOUNDRY-LICENSE.txt","SHA256SUMS.txt"}
 SIMFILES={"radio-ui.mjs","radio-ui.wasm","LICENSE.txt","DONOR-GPL-3.0.txt","release.json","SHA256SUMS.txt"}
 def require(condition, message):
@@ -67,7 +67,7 @@ def main():
     require({p.name for p in fw.iterdir()}==ASSETS,"unexpected firmware artifact contents")
     check_sums(fw,{IMAGE,SIM,"manifest.json","resolved-features.json","prepared-source.tar.gz"})
     m=manifest(fw/"manifest.json");f=manifest(fw/"resolved-features.json")
-    require(m["version"]=="v1.9-engineering" and m["source_commit"]==SOURCE and m["board"]=="dm32","incorrect firmware provenance")
+    require(m["version"]=="v1.9.1-engineering" and m["source_commit"]==SOURCE and m["board"]=="dm32","incorrect firmware provenance")
     require(m["codec_included"] is False and m["hardware_tested"] is False and m["installable"] is False and m["bench_test_only"] is True,"invalid engineering flags")
     require(m.get("fox_hunt",{}).get("rx_only") is True and "FOX_HUNT" in m.get("signal_tools",[]) and m["fox_hunt"].get("history_samples")==60 and m["fox_hunt"].get("relative_reference") is True,"missing Fox Hunt provenance")
     require(m.get("spectrum",{}).get("bins")==21 and m["spectrum"]["rx_only"] is True, "missing spectrum provenance")
@@ -76,9 +76,9 @@ def main():
     require(0<m["bytes"]<=901120 and (fw/IMAGE).stat().st_size==m["bytes"] and digest(fw/IMAGE)==m["sha256"],"application mismatch")
     require(all(f.get(k)=="y" for k in ("P25","NXDN","YSF","M17","DSTAR","APRS","GPS","RSSI_GRAPH","MONITOR_SCAN")),"missing expected features")
     out.mkdir(parents=True);work.mkdir(parents=True)
-    require(digest(args.web)==WEB_ZIP_SHA,"v1.8 recovery suite mismatch")
+    require(digest(args.web)==WEB_ZIP_SHA,"v1.9 recovery suite mismatch")
     suite=extract_web(args.web,work/"local")
-    from v19_encoder_web import install
+    from brand_v191 import install
     install(suite)
     import subprocess
     for name in ("engineering.js","pistar-vk2fox.js","ff12-transfer.js"):
@@ -92,32 +92,20 @@ def main():
     flasher=suite/"engine/static/js/flasher/app.js"
     require("Risk acknowledgement required" in flasher.read_text(),"loader risk gate missing")
     old=manifest(catalog)
-    require(any(r.get("tag")=="v1.4" and r.get("installable") for r in old["releases"]),"v1.4 recovery option missing")
-    recovery=next((r for r in old["releases"] if r.get("tag")=="v1.8-rc1" and r.get("installable")),None)
-    require(recovery and recovery["sha256"]=="767bb58c94931f0a299df789d8797f511c2267c7e9a0cbaf2c39fc6ea66aedc6" and recovery["bytes"]==866792 and recovery["source_commit"]==WEB_SOURCE and digest(catalog.parent/recovery["file"])==recovery["sha256"],"verified v1.8 recovery image missing")
-    recovery["stability"]="User verified v1.8 on DM-32UV; recovery baseline"
+    recovery=next(r for r in old["releases"] if r["tag"]=="v1.9")
+    require(recovery["source_commit"]==WEB_SOURCE and recovery["sha256"]==digest(catalog.parent/recovery["file"])=="6afdfbea1ccb3f0fb7a648c90f810f77d5b46dfae6c62d540fd7b3b25bd74045","v1.9 rollback mismatch")
     sim_dir=suite/"radio-ui"
     shutil.rmtree(sim_dir)
     extract_sim(fw/SIM,sim_dir)
     sm=manifest(sim_dir/"release.json")
-    require(sm["version"]=="v1.9-engineering" and sm["source_commit"]==SOURCE and sm["features"]==f,"simulator provenance mismatch")
+    require(sm["version"]=="v1.9.1-engineering" and sm["source_commit"]==SOURCE and sm["features"]==f,"simulator provenance mismatch")
     sm["version"]=TAG
     write_json(sim_dir/"release.json",sm);make_sums(sim_dir)
     name="FrankenFox-DM32-"+TAG+".bin"
     shutil.copy2(fw/IMAGE,catalog.parent/name)
-    row={"tag":TAG,"stability":"EXPERIMENTAL — awaiting physical radio test","description":"Rotary encoder talkgroup selection (Channel/Auto/Talkgroup), 21-bin swept RSSI spectrum (250/500/1000 kHz), Fox Hunt (fixed frequency, live/peak RSSI, 60-sample history, relative reference, experimental LNA-off attenuation), Frequency Scan and RSSI Graph, FF12/2, AU APRS, 1024 legacy channels; back up and verify recovery before proceeding.","url":"https://github.com/VK2Fox/FrankenFox/releases/tag/"+TAG,"installable":True,"file":name,"bytes":m["bytes"],"sha256":m["sha256"],"source_commit":SOURCE,"contacts":1024}
-    # Move all earlier images to an archive directory, with integrity checked and
-    # a separate non-installable catalogue. Keep the v1.8 image untouched.
-    archive=catalog.parent/"archive";archive.mkdir()
-    archived=[]
-    for previous in old["releases"]:
-        if previous["tag"]==recovery["tag"]:continue
-        src=catalog.parent/previous["file"]
-        require(src.is_file() and digest(src)==previous["sha256"],"archive image mismatch: "+previous["tag"])
-        shutil.move(src,archive/src.name)
-        archived.append(dict(previous,installable=False,archived=True))
-    write_json(archive/"releases.json",{"releases":archived})
-    write_json(catalog,{"releases":[row,recovery],"archive":"archive/releases.json"})
+    row={"tag":TAG,"stability":"EXPERIMENTAL — awaiting physical radio test","description":"Talkgroups menu and mode-filtered codeplug groups. Rotary encoder talkgroup selection (Channel/Auto/Talkgroup), 21-bin swept RSSI spectrum (250/500/1000 kHz), Fox Hunt (fixed frequency, live/peak RSSI, 60-sample history, relative reference, experimental LNA-off attenuation), Frequency Scan and RSSI Graph, FF12/2, AU APRS, 1024 legacy channels; back up and verify recovery before proceeding.","url":"https://github.com/VK2Fox/FrankenFox/releases/tag/"+TAG,"installable":True,"file":name,"bytes":m["bytes"],"sha256":m["sha256"],"source_commit":SOURCE,"contacts":1024}
+    old["releases"].insert(0,row)
+    write_json(catalog,old)
     page=suite/"radio-ui.html"
     contents=page.read_text()
     import re
@@ -125,7 +113,7 @@ def main():
     require(n==1,"simulator page stamp missing")
     page.write_text(contents)
     # Prominent local test notice; no changes to shared HamHub deployment.
-    warning='<aside style="padding:12px;background:#422900;color:#fff">EXPERIMENTAL: FrankenFox v1.9 is not hardware-validated. Use compatible DM-32UV hardware only, complete backups and verified recovery. No automatic write.</aside>'
+    warning='<aside style="padding:12px;background:#422900;color:#fff">EXPERIMENTAL: FrankenFox v1.9.1 is not hardware-validated. Use compatible DM-32UV hardware only, complete backups and verified recovery. No automatic write.</aside>'
     for target in (suite/"index.html",suite/"engine/flash/index.html"):
         html=target.read_text()
         html=re.sub(r'<aside style="padding:12px;background:#422900;color:#fff">LOCAL ENGINEERING TEST: v1\.8-rc1[^<]*</aside>',"",html,count=1)
@@ -134,18 +122,18 @@ def main():
     readme=pathlib.Path(__file__).with_name("v19-test-readme.md")
     shutil.copy2(readme,suite/"TESTING.md")
     shutil.copy2(pathlib.Path("tools/ff12_serial.py"),suite/"ff12_serial.py")
-    zip_dir(work/"local",out/"FrankenFox-v1.9-live-suite.zip")
+    zip_dir(work/"local",out/"FrankenFox-v1.9.1-live-suite.zip")
     # Direct public download has a deliberately non-canonical name, so the
     # existing public release catalogue cannot auto-select it for flashing.
-    shutil.copy2(fw/IMAGE,out/"FrankenFox-DM32-v1.9.bin")
-    m.update(release_tag=TAG,installable=True,bench_test_only=False,hardware_tested=False,firmware_file="FrankenFox-DM32-v1.9.bin",engineering_source_run=int(os.environ["GITHUB_RUN_ID"]),web_source_run=52049625857,web_source_commit=WEB_SOURCE)
+    shutil.copy2(fw/IMAGE,out/"FrankenFox-DM32-v1.9.1.bin")
+    m.update(release_tag=TAG,installable=True,bench_test_only=False,hardware_tested=False,firmware_file="FrankenFox-DM32-v1.9.1.bin",engineering_source_run=int(os.environ["GITHUB_RUN_ID"]),web_source_commit=WEB_SOURCE)
     write_json(out/"manifest.json",m)
     for n in ("resolved-features.json","prepared-source.tar.gz","DONOR-GPL-3.0.txt","RADIOFOUNDRY-LICENSE.txt"):shutil.copy2(fw/n,out/n)
-    with tarfile.open(out/"dm32-vk-ui-v1.9.tar.gz","w:gz") as t:
+    with tarfile.open(out/"dm32-vk-ui-v1.9.1.tar.gz","w:gz") as t:
         for p in sorted(sim_dir.iterdir()):t.add(p,arcname=p.name)
     shutil.copy2(readme,out/"TESTING.md")
     shutil.copy2("tools/ff12_serial.py",out/"ff12_serial.py")
     make_sums(out)
-    print("Packaged exact CI build, hardware-unverified v1.9 and hash-pinned v1.8 rollback")
+    print("Packaged exact CI build, hardware-unverified v1.9.1 and hash-pinned v1.9 rollback")
 if __name__=="__main__":main()
 

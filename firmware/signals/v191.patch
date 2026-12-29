@@ -1,0 +1,251 @@
+--- a/core/codeplug/codeplug.h
++++ b/core/codeplug/codeplug.h
+@@ -310,6 +310,7 @@
+ bool codeplug_dmr_settings(codeplug_dmr_settings_t *out);
+ #endif
+ 
++bool codeplug_tg_read(unsigned mode,uint16_t slot,uint8_t raw[32]);
+ unsigned codeplug_ff12_page(unsigned mode,uint16_t start,uint16_t *slots,unsigned cap);
+ bool codeplug_ff12_search(unsigned mode,uint16_t anchor,int dir,uint32_t id,uint16_t *slot,uint8_t raw[32]);
+ bool codeplug_ff12_ready(void);
+--- a/core/codeplug/codeplug.c
++++ b/core/codeplug/codeplug.c
+@@ -213,10 +213,63 @@
+  if(bank>1)return false;
+  storage_lock();bool ok=ff12_get(&ff12_device,(ff12_bank)bank,slot,raw);storage_unlock();return ok;
+ }
++/* Virtual slots 10001..11024 exist only in the UI. The wire protocol and
++ * physical FF12 offsets remain unchanged. CPS packs four modes per byte. */
++typedef struct {
++ uint8_t modes[256];
++ unsigned mode,first,last,n,cap;
++ uint16_t *slots;
++ uint32_t id;
++ bool reverse;
++} tg_scan;
++static bool tg_begin(tg_scan *s,unsigned mode)
++{
++ uint16_t len,entries;
++ codeplug_kv_state_t state=codeplug_kv_info(&len,&entries);
++ if(state!=CODEPLUG_KV_VALID&&state!=CODEPLUG_KV_EMPTY)return false;
++ s->mode=mode;
++ return state==CODEPLUG_KV_EMPTY||codeplug_kv_get(0x8025,s->modes,sizeof s->modes)<=256;
++}
++static bool tg_match(const tg_scan *s,unsigned index,const contact_t *ct)
++{
++ unsigned i=index-1,tag=(s->modes[i/4]>>(2*(i%4)))&3u;
++ return ct&&ct->type==CONTACT_GROUP&&ct->id&&ct->id<=(s->mode==1?0xfffffeu:65535u)
++     &&(!tag||tag==s->mode)&&(!s->id||ct->id==s->id);
++}
++static bool tg_visit(uint16_t index,const contact_t *ct,void *ctx)
++{
++ tg_scan *s=ctx;
++ unsigned v=FF12_CAP+index;
++ if(v>s->last)return false;
++ if(v>=s->first&&tg_match(s,index,ct)){
++  if(s->reverse){s->slots[0]=v;s->n=1;}
++  else {s->slots[s->n++]=v;if(s->n==s->cap)return false;}
++ }
++ return true;
++}
++bool codeplug_tg_read(unsigned mode,uint16_t slot,uint8_t raw[32])
++{
++ if(!mode||mode>3||!slot||!raw)return false;
++ if(slot<=FF12_CAP)return codeplug_ff12_get(1,slot,raw)&&raw[20]==mode;
++ unsigned index=slot-FF12_CAP;
++ contact_t ct;tg_scan s={0};
++ if(index>CODEPLUG_CONTACTS_MAX||!tg_begin(&s,mode)||!codeplug_contact(index,&ct)||!tg_match(&s,index,&ct))return false;
++ memset(raw,0,32);memcpy(raw,ct.name,16);
++ for(unsigned k=0;k<4;k++)raw[16+k]=(uint8_t)(ct.id>>(8*k));
++ raw[20]=mode;
++ return true;
++}
++#define TG_LAST (FF12_CAP+CODEPLUG_CONTACTS_MAX)
++static unsigned tg_range(unsigned mode,unsigned first,unsigned last,bool reverse,uint32_t id,uint16_t *slots,unsigned cap)
++{
++ if(first>last||last<=FF12_CAP||!cap)return 0;
++ tg_scan s={.first=first,.last=last,.reverse=reverse,.id=id,.slots=slots,.cap=cap};
++ return tg_begin(&s,mode)&&codeplug_contacts_each(tg_visit,&s)?s.n:0;
++}
+ /* Read a bounded page of matching talkgroups, avoiding a 20 KB RAM index. */
+ unsigned codeplug_ff12_page(unsigned mode,uint16_t start,uint16_t *slots,unsigned cap)
+ {
+- if(mode<1||mode>3||start<1||start>FF12_CAP||!slots||!cap)return 0;
++ if(mode<1||mode>3||start<1||start>TG_LAST||!slots||!cap)return 0;
+  unsigned count=0;uint8_t raw[32];uint32_t off;
+  storage_lock();
+  if(ff12_ready(&ff12_device)){
+@@ -225,13 +278,31 @@
+    if(raw[20]==mode&&ff12_valid(FF12_TG,raw)&&ff12_num(raw+28)==ff12_crc(raw,28))slots[count++]=(uint16_t)n;
+   }
+  }
+- storage_unlock();return count;
++ storage_unlock();return count+tg_range(mode,start,TG_LAST,false,0,slots+count,cap-count);
+ }
+ bool codeplug_ff12_search(unsigned mode,uint16_t anchor,int dir,uint32_t id,uint16_t *slot,uint8_t raw[32])
+ {
++ if(!mode||mode>3||!dir||!slot||!raw||anchor>TG_LAST)return false;
++ uint16_t found=0,legacy=0;
++ bool forward=dir>0;
++ if(anchor>FF12_CAP||(!anchor&&!forward)){
++  unsigned first=forward?anchor+1u:FF12_CAP+1,last=forward||!anchor?TG_LAST:anchor-1u;
++  if(tg_range(mode,first,last,!forward,id,&legacy,1)){
++   *slot=legacy;return codeplug_tg_read(mode,legacy,raw);
++  }
++ }
+  storage_lock();
+- bool ok=ff12_tg_search(&ff12_device,mode,anchor,dir,id,slot,raw);
++ bool ok=ff12_tg_search(&ff12_device,mode,anchor<=FF12_CAP?anchor:0,dir,id,&found,raw);
+  storage_unlock();
++ if(ok&&(!anchor||anchor>FF12_CAP||(forward?found>anchor:found<anchor))){*slot=found;return true;}
++ if(anchor||forward){
++  unsigned first=anchor>FF12_CAP&&!forward?anchor:FF12_CAP+1;
++  unsigned last=anchor>FF12_CAP&&forward?anchor:TG_LAST;
++  if(tg_range(mode,first,last,!forward,id,&legacy,1)){
++   *slot=legacy;return codeplug_tg_read(mode,legacy,raw);
++  }
++ }
++ if(ok)*slot=found;
+  return ok;
+ }
+ bool codeplug_ff12_add(unsigned bank,uint16_t slot,const uint8_t raw[28])
+--- a/core/ui/ui_svc_stub.c
++++ b/core/ui/ui_svc_stub.c
+@@ -265,6 +265,8 @@
+ static const struct {unsigned mode;uint32_t id;const char *name;} ff12_mock[]={
+  {1,91,"Worldwide"},{1,505,"Australia"},{2,65000,"NXDN sample"},{3,10100,"P25 sample"}
+ };
++WEAK bool codeplug_tg_read(unsigned mode,uint16_t slot,uint8_t raw[32])
++{ return codeplug_ff12_get(1,slot,raw)&&raw[20]==mode; }
+ WEAK unsigned codeplug_ff12_page(unsigned mode,uint16_t start,uint16_t *slots,unsigned cap)
+ {
+  unsigned n=0;
+--- a/core/ui/ui_screens.h
++++ b/core/ui/ui_screens.h
+@@ -60,6 +60,7 @@
+ bool ui_voice_clear_for_tx(const radio_view_t *v);
+ bool ui_channel_wants_star(void);
+ int ui_quick_key_tile(void);	// the VFO's key tile in Quick settings, -1 if this mode has none
++void ui_quick_open_tg(void);
+ void ui_quick_open_key(void);	// Quick settings with that tile open	// channel editor: * types the edited row's key
+ 
+ #if CONFIG_DUAL_WATCH
+--- a/core/ui/ui_screens.c
++++ b/core/ui/ui_screens.c
+@@ -1248,7 +1248,7 @@
+ // The wordmark: "Radio" in the accent color, "Foundry" in the text color, centered; returns its height
+ static int draw_wordmark(const font_t *f, int y)
+ {
+- const char *word="VK2FOX";
++ const char *word="FrankenFox";
+  gfx_text(f,(gfx_width()-gfx_text_width(f,word))/2,y,word,ui_col.fg);
+  return f->h;
+ }
+@@ -1374,7 +1374,7 @@
+ 	const ui_layout_t *L = &ui_layout;
+ 	gfx_clear(ui_col.bg);
+ 
+-	const char *word = "VK2FOX";
++	const char *word="FrankenFox";
+ 	const font_t *wf = gfx_text_width(L->large, word) <= w - 4 ? L->large :
+ 		gfx_text_width(L->medium, word) <= w - 4 ? L->medium : L->small;
+ 	// The owner's lines (the CPS boot text): as large as fits, never dropped
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -121,7 +121,7 @@
+ 	return !ui_has_action(ACT_CONTEXT);	// few-key boards: "Last caller" stands in for CONTEXT (7.5)
+ }
+ 
+-static uint16_t hub_count(void) { return hub_has_last() ? 8 : 7; }
++static uint16_t hub_count(void) { return hub_has_last() ? 9 : 8; }
+ 
+ static uint8_t hub_entry(uint16_t i)
+ {
+@@ -134,6 +134,7 @@
+ 		TRN(TITLE_MESSAGES, "Messages"), TRN(TITLE_RECENT, "Recent"), TRN(TITLE_ZONES, "Zones"),
+ 		TRN(TITLE_CHANNELS, "Channels"), TRN(TITLE_TOOLS, "Tools"), TRN(TITLE_SETTINGS, "Settings") };
+ 	uint8_t e = hub_entry(i);
++	if(e==8){str_copy(it->label,sizeof it->label,"Talkgroups");return;}
+ 	str_copy(it->label, sizeof it->label, tr(names[e]));
+ 	item_num(it, e);
+ 	it->flags |= UI_ITEM_FACTORY_HUB;
+@@ -161,6 +162,7 @@
+ 				       SCR_TOOLS, SCR_SETTINGS };
+ 	(void)hold;
+ 	uint8_t e = hub_entry(i);
++	if(e==8){ui_push(SCR_FF_TG,0);return;}
+ 	if (e == HUB_LAST_CALLER) {
+ 		const ui_recent_t *r = recent_for_mode(0, RADIO_MODE_DMR);
+ 		if (r == NULL) {
+@@ -10656,14 +10658,20 @@
+  }
+ }
+ static void ff_enter(void){ff_active=ff_mode();ff_kind=0;ff_fill(1);}
+-static uint16_t ff_count(void){return 4+ff_n;}
+-static const char *ff_title(void){return ff_active==1?"DMR talkgroups":ff_active==2?"NXDN talkgroups":"P25 talkgroups";}
++static uint16_t ff_count(void){return 6+ff_n;}
++static const char *ff_title(void){return !ff_active?"Talkgroups":ff_active==1?"DMR talkgroups":ff_active==2?"NXDN talkgroups":"P25 talkgroups";}
+ static bool ff_record(uint16_t i,uint8_t raw[32])
+ {
+- return i>=4&&i-4<ff_n&&ff_active==ff_mode()&&codeplug_ff12_get(1,ff_slots[i-4],raw)&&raw[20]==ff_active;
++ return i>=4&&i-4<ff_n&&ff_active==ff_mode()&&codeplug_tg_read(ff_active,ff_slots[i-4],raw)&&raw[20]==ff_active;
+ }
+ static void ff_item(uint16_t i,ui_item_t *it)
+ {
++ if(i==4||i==5){
++  str_copy(it->label,sizeof it->label,i==4?"Manual TG entry":"Groups on page");
++  if(i==5){sbuf_t b;sb_init(&b,it->value,sizeof it->value);sb_u32(&b,ff_n,1);}
++  return;
++ }
++ if(i>5)i-=2;
+  if(i<4){
+   const char *names[]={"Browse groups","Favourites","Recently selected","Next page"};
+   str_copy(it->label,sizeof it->label,names[i]);return;
+@@ -10702,7 +10710,7 @@
+  if(mode==3&&!(v->p25.flags&RADIO_P25_TALK_UNIT))current=v->p25.talk;
+ #endif
+  if(current){
+-  if(last_slot&&codeplug_ff12_get(1,last_slot,raw)&&raw[20]==mode&&
++  if(last_slot&&codeplug_tg_read(mode,last_slot,raw)&&raw[20]==mode&&
+      ((uint32_t)raw[16]|(uint32_t)raw[17]<<8|(uint32_t)raw[18]<<16|(uint32_t)raw[19]<<24)==current)slot=last_slot;
+   else codeplug_ff12_search(mode,0,1,current,&slot,raw);
+  }
+@@ -10730,9 +10738,17 @@
+ #endif
+ static void ff_select(uint16_t i,bool hold)
+ {
+- if(!ff_active||ff_mode()!=ff_active){ui_pop();return;}
++ if(!ff_active||ff_mode()!=ff_active||ui_view()->vfo){ui_toast("Use digital memory");return;}
++ if(i==4){
++#if CONFIG_DMR
++  if(ff_active==1){ui_open_dmr_dial("");return;}
++#endif
++  ui_quick_open_tg();return;
++ }
++ if(i==5){ui_toast(!ff_n?"No matching groups":ff_slots[0]>10000?"Codeplug groups":ff_slots[ff_n-1]>10000?"Bank + codeplug":"TG bank");return;}
++ if(i>5)i-=2;
+  if(i<4){
+-  if(i==3){if(!ff_kind&&ff_n==FF_PAGE&&ff_slots[ff_n-1]<10000)ff_fill(ff_slots[ff_n-1]+1);else ff_fill(1);}
++  if(i==3){if(!ff_kind&&ff_n==FF_PAGE&&ff_slots[ff_n-1]<11024){ff_fill(ff_slots[ff_n-1]+1);if(!ff_n)ff_fill(1);}else ff_fill(1);}
+   else {ff_kind=i;ff_fill(1);}
+   ui_frame()->focus=0;ui_frame()->top=0;ui_dirty();return;
+  }
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -2170,6 +2170,16 @@
+ 	dirty = true;
+ }
+ 
++void ui_quick_open_tg(void)
++{
++#if CONFIG_NXDN || CONFIG_P25
++ for(int t=0;t<UI_QUICK_TILES;t++){
++  if(ui_quick_kind(t,view)==QT_AIR_TG){ui_push(SCR_QUICK,0);quick_activate(t);return;}
++ }
++#endif
++ ui_toast("TG entry unavailable");
++}
++
+ // The VFO's key tile (QT_AES) for this mode, -1 if it has none
+ int ui_quick_key_tile(void)
+ {
